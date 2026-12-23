@@ -1,0 +1,17 @@
+[package]
+name = "rex-audio"
+description = "Sound for Rex blocks: a stream of samples to a device (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+cpal = "0.18"
+rex-block = { path = "../rex-block" }
+serde.workspace = true
+
+[lints]
+workspace = true

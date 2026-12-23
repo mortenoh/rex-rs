@@ -1,0 +1,18 @@
+[package]
+name = "rex-emulator"
+description = "What emulators that are Rex blocks have in common (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rex-audio = { path = "../rex-audio" }
+rex-block = { path = "../rex-block" }
+serde.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

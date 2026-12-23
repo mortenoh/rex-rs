@@ -50,6 +50,8 @@ enum Arrived {
 }
 
 struct Terminal {
+    /// The number that the server gave.
+    stream: u64,
     block: String,
     socket: UnixStream,
     room: Room,
@@ -64,7 +66,10 @@ struct Server<W: Write> {
     out: W,
     host: Host,
     endpoint: String,
+    /// By a number of our own: the server counts the streams of each block from
+    /// 1, so two blocks have the same ones.
     terminals: HashMap<u64, Terminal>,
+    opened: u64,
     numbers: HashMap<String, u64>,
     arrive: Sender<Arrived>,
 }
@@ -103,6 +108,7 @@ fn run(input: impl Read + Send + 'static, out: impl Write, host: Host) -> io::Re
         host,
         endpoint: String::new(),
         terminals: HashMap::new(),
+        opened: 0,
         numbers: HashMap::new(),
         arrive,
     };
@@ -122,8 +128,8 @@ impl<W: Write> Server<W> {
                         return Ok(());
                     }
                 }
-                Ok(Arrived::Frame(stream, kind, bytes)) => self.frame(stream, kind, &bytes)?,
-                Ok(Arrived::Closed(stream)) => self.closed(stream)?,
+                Ok(Arrived::Frame(number, kind, bytes)) => self.frame(number, kind, &bytes)?,
+                Ok(Arrived::Closed(number)) => self.closed(number)?,
                 Ok(Arrived::Gone) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -164,7 +170,11 @@ impl<W: Write> Server<W> {
                 m["flavor"] = format!("{}.{}", text(creator), text(flavor)).into();
                 self.ask(&kind, m, false)?;
             }
-            "block.snapshot" | "block.close" => self.ask(&kind, m, false)?,
+            "block.snapshot" => self.ask(&kind, m, false)?,
+            "block.close" => {
+                self.ask(&kind, m, false)?;
+                self.hang_up(&block, |_| true);
+            }
             "block.call" => self.ask("block.method", m, true)?,
             "block.event" => {
                 let seq = m["seq"].clone();
@@ -184,9 +194,8 @@ impl<W: Write> Server<W> {
                 self.paint(&block)?;
             }
             "data.cancel" => {
-                if let Some(t) = m["stream_id"].as_u64().and_then(|n| self.terminals.get(&n)) {
-                    let _ = t.socket.shutdown(Shutdown::Both);
-                }
+                let stream = m["stream_id"].as_u64();
+                self.hang_up(&block, |t| Some(t.stream) == stream);
             }
             "ping" => self.reply(&m["id"], Ok(Value::Null))?,
             "shutdown" => {
@@ -266,6 +275,15 @@ impl<W: Write> Server<W> {
         Ok(())
     }
 
+    /// The reader of the socket then says that it is closed.
+    fn hang_up(&self, block: &str, which: impl Fn(&Terminal) -> bool) {
+        for t in self.terminals.values() {
+            if t.block == block && which(t) {
+                let _ = t.socket.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
     fn open(&mut self, block: &str, m: &Value) -> Result<(), Error> {
         let stream = m["stream_id"]
             .as_u64()
@@ -297,16 +315,19 @@ impl<W: Write> Server<W> {
             .write_all(begin.as_bytes())
             .map_err(Error::internal)?;
 
+        self.opened += 1;
+        let number = self.opened;
         let arrive = self.arrive.clone();
         thread::spawn(move || {
             while let Ok((kind, bytes)) = read_frame(&mut reader) {
-                if arrive.send(Arrived::Frame(stream, kind, bytes)).is_err() {
+                if arrive.send(Arrived::Frame(number, kind, bytes)).is_err() {
                     return;
                 }
             }
-            let _ = arrive.send(Arrived::Closed(stream));
+            let _ = arrive.send(Arrived::Closed(number));
         });
         let terminal = Terminal {
+            stream,
             block: block.into(),
             socket,
             room,
@@ -316,12 +337,12 @@ impl<W: Write> Server<W> {
             picture: None,
             asked: false,
         };
-        self.terminals.insert(stream, terminal);
+        self.terminals.insert(number, terminal);
         Ok(())
     }
 
-    fn frame(&mut self, stream: u64, kind: u8, bytes: &[u8]) -> io::Result<()> {
-        let Some(t) = self.terminals.get_mut(&stream) else {
+    fn frame(&mut self, number: u64, kind: u8, bytes: &[u8]) -> io::Result<()> {
+        let Some(t) = self.terminals.get_mut(&number) else {
             return Ok(());
         };
         let block = t.block.clone();
@@ -346,12 +367,12 @@ impl<W: Write> Server<W> {
         Ok(())
     }
 
-    fn closed(&mut self, stream: u64) -> io::Result<()> {
-        let Some(t) = self.terminals.remove(&stream) else {
+    fn closed(&mut self, number: u64) -> io::Result<()> {
+        let Some(t) = self.terminals.remove(&number) else {
             return Ok(());
         };
         self.send(&json!({"type": "data.closed", "block_id": t.block,
-            "stream_id": stream, "code": 1, "count": t.sent,
+            "stream_id": t.stream, "code": 1, "count": t.sent,
             "message": "the terminal was closed", "terminal_result": "failed"}))
     }
 
@@ -558,6 +579,31 @@ mod tests {
         data.write_all(b"\x02\0\0\0\x10\0\0\0\x3c\0\0\0\x09\0\0\0\x08\0\0\0\x10")
             .unwrap();
         until(&mut data, "arrow_up 60");
+
+        // The server counts the streams of each block from 1.
+        say(
+            json!({"type": "block.create", "id": 5, "session_id": "session:1",
+            "block_id": "block:2", "creator": "test.last", "flavor": "default"}),
+        );
+        assert_eq!(next(), json!({"type": "reply", "id": 5}));
+        say(
+            json!({"type": "terminal.open", "id": 6, "block_id": "block:2", "stream_id": 1,
+            "token": "HKcSErUgcGYEYR-2clahxw",
+            "size": {"columns": 20, "rows": 4, "cell_width": 8, "cell_height": 16}}),
+        );
+        let (mut other, _) = listener.accept().unwrap();
+        other.set_read_timeout(Some(SLOW)).unwrap();
+        assert_eq!(next(), json!({"type": "reply", "id": 6}));
+        until(&mut other, "nothing 20");
+        data.write_all(b"\x01\0\0\0\x03\x1b[B").unwrap();
+        until(&mut data, "arrow_down 60");
+        assert_eq!(next()["block_id"], "block:1");
+        say(json!({"type": "block.close", "id": 7, "block_id": "block:2"}));
+        assert_eq!(next(), json!({"type": "reply", "id": 7}));
+        assert_eq!(next()["block_id"], "block:2");
+        data.write_all(b"\x01\0\0\0\x03\x1b[C").unwrap();
+        until(&mut data, "arrow_right 60");
+        assert_eq!(next()["block_id"], "block:1");
 
         say(json!({"type": "something.new", "id": 3}));
         assert_eq!(next()["error"]["code"], "method_not_found");

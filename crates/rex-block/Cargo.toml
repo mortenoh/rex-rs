@@ -1,0 +1,25 @@
+[package]
+name = "rex-block"
+description = "Write block types for the Rex terminal server in Rust (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["rex", "terminal", "plugin", "ratatui", "tui"]
+categories = ["command-line-interface", "api-bindings"]
+
+[dependencies]
+ratatui = { version = "0.30", default-features = false }
+rustix = { version = "1", features = ["event"] }
+serde.workspace = true
+serde_json.workspace = true
+signal-hook = "0.4"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+jiff = { version = "1.1", features = ["serde"] }
+
+[lints]
+workspace = true
