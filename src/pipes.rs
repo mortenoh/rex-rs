@@ -1,0 +1,571 @@
+//! The start of Server 1.1: lines of JSON over two pipes, and for each block a
+//! socket on which it is a terminal program. Seen on 1.1.0-preview.2.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use serde_json::{Value, json};
+
+use crate::input::Input;
+use crate::picture::{self, Picture, Room, from_base64url};
+use crate::spec::CHANGED;
+use crate::wire::{Notice, Outgoing, Reply, Request};
+use crate::{Error, Host, log, screen};
+
+/// Holds the numbers of the two pipes, to read from and to write to.
+pub const PIPES: &str = "REX_PLUGIN_PIPES";
+
+/// The newest revision that this was tested with.
+const API_REVISION: u64 = 64;
+const SLOW: Duration = Duration::from_secs(5);
+
+/// The first byte on a data socket; the token follows.
+const TERMINAL: u8 = 1;
+/// The kinds of frames that come back on it.
+const TYPED: u8 = 1;
+const RESIZED: u8 = 2;
+const MAX_FRAME: usize = 16 << 20;
+
+/// Alternate screen, bracketed paste, focus, no cursor, no wrap, clear keys.
+const BEGIN: &str = "\x1b[?1049;2004;1004h\x1b[?25;7l\x1b[=1;1u\x1b[2J";
+/// Every key as a sequence, with its repeats and releases.
+const RELEASES: &str = "\x1b[=11;1u";
+const DRAW: &str = "\x1b[?2026h";
+const DRAWN: &str = "\x1b[?2026l";
+
+enum Arrived {
+    Line(String),
+    /// The server closed its end.
+    Gone,
+    Frame(u64, u8, Vec<u8>),
+    Closed(u64),
+}
+
+struct Terminal {
+    block: String,
+    socket: UnixStream,
+    room: Room,
+    input: Input,
+    sent: u64,
+    lines: Vec<String>,
+    picture: Option<Picture>,
+    asked: bool,
+}
+
+struct Server<W: Write> {
+    out: W,
+    host: Host,
+    endpoint: String,
+    terminals: HashMap<u64, Terminal>,
+    numbers: HashMap<String, u64>,
+    arrive: Sender<Arrived>,
+}
+
+/// Runs until the server says so or goes away.
+pub fn serve(pipes: &str, host: Host) -> io::Result<()> {
+    let open = |fd: Option<&str>, write: bool| {
+        let fd: u32 = fd
+            .and_then(|n| n.trim().parse().ok())
+            .ok_or_else(|| io::Error::other(format!("{PIPES} is {pipes:?}")))?;
+        File::options()
+            .read(!write)
+            .write(write)
+            .open(format!("/dev/fd/{fd}"))
+    };
+    let mut fds = pipes.split(',');
+    let input = open(fds.next(), false)?;
+    let output = open(fds.next(), true)?;
+    run(input, output, host)
+}
+
+fn run(input: impl Read + Send + 'static, out: impl Write, host: Host) -> io::Result<()> {
+    let (arrive, arrivals) = channel();
+    let lines = arrive.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(input).lines() {
+            let Ok(line) = line else { break };
+            if lines.send(Arrived::Line(line)).is_err() {
+                return;
+            }
+        }
+        let _ = lines.send(Arrived::Gone);
+    });
+    let mut server = Server {
+        out,
+        host,
+        endpoint: String::new(),
+        terminals: HashMap::new(),
+        numbers: HashMap::new(),
+        arrive,
+    };
+    server.run(&arrivals)
+}
+
+impl<W: Write> Server<W> {
+    fn run(&mut self, arrivals: &Receiver<Arrived>) -> io::Result<()> {
+        loop {
+            let arrived = match self.host.next_wake() {
+                Some(t) => arrivals.recv_timeout(t.saturating_duration_since(Instant::now())),
+                None => arrivals.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match arrived {
+                Ok(Arrived::Line(line)) => {
+                    if !self.line(&line)? {
+                        return Ok(());
+                    }
+                }
+                Ok(Arrived::Frame(stream, kind, bytes)) => self.frame(stream, kind, &bytes)?,
+                Ok(Arrived::Closed(stream)) => self.closed(stream)?,
+                Ok(Arrived::Gone) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let woken = self.host.wake(Instant::now());
+            self.tell(woken.into_iter().map(|(_, o)| o).collect())?;
+        }
+    }
+
+    fn send(&mut self, message: &Value) -> io::Result<()> {
+        log::line(&format!("> {message}"));
+        writeln!(self.out, "{message}")?;
+        self.out.flush()
+    }
+
+    /// False when it is time to end.
+    fn line(&mut self, line: &str) -> io::Result<bool> {
+        log::line(&format!("< {line}"));
+        let Ok(mut m) = serde_json::from_str::<Value>(line) else {
+            log::line("not understood");
+            return Ok(true);
+        };
+        let kind = m["type"].as_str().unwrap_or_default().to_owned();
+        let block = m["block_id"].as_str().unwrap_or_default().to_owned();
+        match kind.as_str() {
+            "hello" => {
+                self.endpoint = m["data_endpoint"].as_str().unwrap_or_default().into();
+                let revision = m["api_revision"].as_u64().unwrap_or(API_REVISION);
+                self.send(&json!({
+                    "type": "welcome",
+                    "api_revision": revision.min(API_REVISION),
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "creators": self.host.creators(),
+                }))?;
+            }
+            "block.create" | "block.restore" => {
+                let (creator, flavor) = (&m["creator"], &m["flavor"]);
+                let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                m["flavor"] = format!("{}.{}", text(creator), text(flavor)).into();
+                self.ask(&kind, m, false)?;
+            }
+            "block.snapshot" | "block.close" => self.ask(&kind, m, false)?,
+            "block.call" => self.ask("block.method", m, true)?,
+            "block.event" => {
+                let seq = m["seq"].clone();
+                let request = Request {
+                    id: String::new(),
+                    method: kind,
+                    payload: m,
+                };
+                let mut out = self.host.handle(0, request, Instant::now());
+                out.pop();
+                self.tell(out)?;
+                self.send(&json!({"type": "ack", "block_id": block, "seq": seq}))?;
+            }
+            "terminal.open" => {
+                let result = self.open(&block, &m).map(|()| Value::Null);
+                self.reply(&m["id"], result)?;
+                self.paint(&block)?;
+            }
+            "data.cancel" => {
+                if let Some(t) = m["stream_id"].as_u64().and_then(|n| self.terminals.get(&n)) {
+                    let _ = t.socket.shutdown(Shutdown::Both);
+                }
+            }
+            "ping" => self.reply(&m["id"], Ok(Value::Null))?,
+            "shutdown" => {
+                self.send(&json!({"type": "bye", "reason": "shutdown"}))?;
+                return Ok(false);
+            }
+            // The server expects an answer to everything with an id.
+            other if m["id"].is_u64() && other != "reply" => {
+                self.reply(&m["id"], Err(Error::method_not_found(other)))?;
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn ask(&mut self, method: &str, m: Value, wants_result: bool) -> io::Result<()> {
+        let id = m["id"].clone();
+        let request = Request {
+            id: String::new(),
+            method: method.into(),
+            payload: m,
+        };
+        let mut out = self.host.handle(0, request, Instant::now());
+        let result = match out.pop() {
+            Some(Outgoing::Response { reply, .. }) => match reply {
+                Reply::Payload(v) if wants_result => Ok(v),
+                Reply::Payload(_) => Ok(Value::Null),
+                Reply::Error(e) => Err(e),
+            },
+            _ => Err(Error::internal("no answer")),
+        };
+        self.reply(&id, result)?;
+        self.tell(out)
+    }
+
+    fn reply(&mut self, id: &Value, result: Result<Value, Error>) -> io::Result<()> {
+        let mut m = json!({"type": "reply", "id": id});
+        match result {
+            Ok(Value::Null) => {}
+            Ok(v) => m["result"] = v,
+            Err(e) => m["error"] = json!({"code": e.code, "message": e.message}),
+        }
+        self.send(&m)
+    }
+
+    /// Sends the events of blocks. `changed` means a new picture here, and
+    /// stays inside: an animation would else wake every block of the session.
+    fn tell(&mut self, all: Vec<Outgoing>) -> io::Result<()> {
+        let mut changed = Vec::new();
+        for o in all {
+            let Outgoing::Event {
+                payload:
+                    Notice::BlockEvent {
+                        block_id,
+                        name,
+                        payload,
+                    },
+            } = o
+            else {
+                continue;
+            };
+            if name == CHANGED {
+                if !changed.contains(&block_id) {
+                    changed.push(block_id);
+                }
+                continue;
+            }
+            let seq = self.numbers.entry(block_id.clone()).or_default();
+            *seq += 1;
+            let m = json!({"type": "block.action", "block_id": block_id, "seq": *seq,
+                "action": {"type": "event", "payload": {"name": name, "payload": payload}}});
+            self.send(&m)?;
+        }
+        for block in changed {
+            self.paint(&block)?;
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, block: &str, m: &Value) -> Result<(), Error> {
+        let stream = m["stream_id"]
+            .as_u64()
+            .ok_or_else(|| Error::bad_request("stream_id is missing"))?;
+        let token = m["token"]
+            .as_str()
+            .and_then(from_base64url)
+            .ok_or_else(|| Error::bad_request("the token is not base64"))?;
+        let side = |name: &str| m["size"][name].as_u64().unwrap_or(0) as u16;
+        let room = Room {
+            columns: side("columns"),
+            rows: side("rows"),
+            cell_width: side("cell_width"),
+            cell_height: side("cell_height"),
+        };
+        let mut socket = UnixStream::connect(&self.endpoint).map_err(Error::internal)?;
+        let mut reader = socket.try_clone().map_err(Error::internal)?;
+        socket
+            .set_write_timeout(Some(SLOW))
+            .map_err(Error::internal)?;
+        let mut first = vec![TERMINAL];
+        first.extend(token);
+        socket.write_all(&first).map_err(Error::internal)?;
+        let mut begin = BEGIN.to_owned();
+        if self.host.wants_releases(block) {
+            begin.push_str(RELEASES);
+        }
+        socket
+            .write_all(begin.as_bytes())
+            .map_err(Error::internal)?;
+
+        let arrive = self.arrive.clone();
+        thread::spawn(move || {
+            while let Ok((kind, bytes)) = read_frame(&mut reader) {
+                if arrive.send(Arrived::Frame(stream, kind, bytes)).is_err() {
+                    return;
+                }
+            }
+            let _ = arrive.send(Arrived::Closed(stream));
+        });
+        let terminal = Terminal {
+            block: block.into(),
+            socket,
+            room,
+            input: Input::default(),
+            sent: begin.len() as u64,
+            lines: Vec::new(),
+            picture: None,
+            asked: false,
+        };
+        self.terminals.insert(stream, terminal);
+        Ok(())
+    }
+
+    fn frame(&mut self, stream: u64, kind: u8, bytes: &[u8]) -> io::Result<()> {
+        let Some(t) = self.terminals.get_mut(&stream) else {
+            return Ok(());
+        };
+        let block = t.block.clone();
+        match kind {
+            TYPED => {
+                let events = t.input.feed(bytes);
+                for event in events {
+                    let out = self.host.input(&block, event, Instant::now());
+                    self.tell(out)?;
+                }
+            }
+            RESIZED => {
+                if let Some(room) = room(bytes) {
+                    t.room = room;
+                    t.lines.clear();
+                    t.picture = None;
+                    self.paint(&block)?;
+                }
+            }
+            other => log::line(&format!("a frame of kind {other}: {bytes:?}")),
+        }
+        Ok(())
+    }
+
+    fn closed(&mut self, stream: u64) -> io::Result<()> {
+        let Some(t) = self.terminals.remove(&stream) else {
+            return Ok(());
+        };
+        self.send(&json!({"type": "data.closed", "block_id": t.block,
+            "stream_id": stream, "code": 1, "count": t.sent,
+            "message": "the terminal was closed", "terminal_result": "failed"}))
+    }
+
+    fn paint(&mut self, block: &str) -> io::Result<()> {
+        for t in self.terminals.values_mut().filter(|t| t.block == block) {
+            let drawn = self.host.draw(block, t.room);
+            let (buffer, picture) = match drawn {
+                Ok(d) => d,
+                Err(e) => {
+                    log::line(&format!("draw {block}: {e}"));
+                    continue;
+                }
+            };
+            let out = t.update(&buffer, picture);
+            if out.is_empty() {
+                continue;
+            }
+            let out = format!("{DRAW}{out}{DRAWN}");
+            match t.socket.write_all(out.as_bytes()) {
+                Ok(()) => t.sent += out.len() as u64,
+                Err(e) => {
+                    log::line(&format!("{block}: {e}"));
+                    // Ends the reader too, which then reports it.
+                    let _ = t.socket.shutdown(Shutdown::Both);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Terminal {
+    /// What to write so that the terminal shows the new drawing.
+    fn update(&mut self, buffer: &Buffer, picture: Option<Picture>) -> String {
+        let mut out = String::new();
+        let lines = screen::ansi(buffer);
+        if lines.len() != self.lines.len() {
+            out.push_str("\x1b[0m\x1b[2J");
+            self.lines.clear();
+        }
+        for (y, line) in lines.iter().enumerate() {
+            if self.lines.get(y) != Some(line) {
+                out.push_str(&format!("\x1b[{};1H{line}", y + 1));
+            }
+        }
+        self.lines = lines;
+        if picture != self.picture {
+            match picture.as_ref().and_then(|p| p.escape(!self.asked)) {
+                Some(escape) => {
+                    out.push_str(&escape);
+                    self.asked = true;
+                }
+                None => out.push_str(picture::REMOVE),
+            }
+            self.picture = picture;
+        }
+        out
+    }
+}
+
+impl Room {
+    pub(crate) fn buffer(self) -> Buffer {
+        Buffer::empty(Rect::new(0, 0, self.columns, self.rows))
+    }
+}
+
+/// Four numbers of four bytes: columns, rows, and the size of a cell.
+fn room(b: &[u8]) -> Option<Room> {
+    let n = |i: usize| {
+        let four = b.get(i * 4..i * 4 + 4)?.try_into().ok()?;
+        u16::try_from(u32::from_be_bytes(four)).ok()
+    };
+    Some(Room {
+        columns: n(0)?,
+        rows: n(1)?,
+        cell_width: n(2)?,
+        cell_height: n(3)?,
+    })
+}
+
+/// A kind, a length of four bytes, and that many bytes.
+fn read_frame(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    let mut head = [0; 5];
+    from.read_exact(&mut head)?;
+    let size = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+    if size > MAX_FRAME {
+        return Err(io::Error::other("a frame is too large"));
+    }
+    let mut bytes = vec![0; size];
+    from.read_exact(&mut bytes)?;
+    Ok((head[0], bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+    use crate::{Block, Cx, Spec, Store};
+
+    struct Last(String);
+
+    impl Block for Last {
+        type Options = Value;
+        type State = String;
+
+        fn spec() -> Spec {
+            Spec::new("test.last", "Last", "Shows the last key.").event("typed", json!({}))
+        }
+        fn new(_: Value, saved: Option<String>, _: &mut Cx<'_>) -> Result<Self, Error> {
+            Ok(Self(saved.unwrap_or_else(|| "nothing".into())))
+        }
+        fn state(&self) -> String {
+            self.0.clone()
+        }
+        fn draw(&self, buffer: &mut Buffer) {
+            let style = ratatui::style::Style::new();
+            buffer.set_string(0, 0, format!("{} {}", self.0, buffer.area.width), style);
+        }
+        fn event(&mut self, event: crate::Event, cx: &mut Cx<'_>) {
+            if let crate::Event::Key(key) = event {
+                self.0 = key.name();
+                cx.emit("typed", json!({}));
+                cx.redraw();
+            }
+        }
+    }
+
+    fn until(socket: &mut UnixStream, wanted: &str) -> String {
+        let mut all = Vec::new();
+        let mut some = [0; 1024];
+        loop {
+            let n = socket.read(&mut some).unwrap();
+            assert!(n > 0, "{wanted:?} is not in {all:?}");
+            all.extend_from_slice(&some[..n]);
+            let text = String::from_utf8_lossy(&all);
+            if text.contains(wanted) {
+                return text.into_owned();
+            }
+        }
+    }
+
+    /// The messages are from a trace of 1.1.0-preview.2, shortened.
+    #[test]
+    fn a_block_is_made_drawn_typed_in_and_resized() {
+        let dir = std::env::temp_dir().join(format!("rex-pipes-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (mut tell, input) = UnixStream::pair().unwrap();
+        let (output, hear) = UnixStream::pair().unwrap();
+        for s in [&tell, &hear] {
+            s.set_read_timeout(Some(SLOW)).unwrap();
+        }
+        let server = thread::spawn(move || {
+            let mut host = Host::new(Store::none());
+            host.add::<Last>().unwrap();
+            run(input, output, host).unwrap();
+        });
+        let mut hear = BufReader::new(hear);
+        let mut next = || {
+            let mut line = String::new();
+            hear.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let mut say = |m: Value| writeln!(tell, "{m}").unwrap();
+
+        say(json!({"type": "hello", "api_revision": 70, "data_endpoint": path}));
+        let welcome = next();
+        assert_eq!(welcome["api_revision"], API_REVISION);
+        let flavor = &welcome["creators"][0]["flavors"][0];
+        assert_eq!(flavor["name"], "default");
+        assert_eq!(flavor["ui"], json!(["terminal"]));
+
+        say(
+            json!({"type": "block.create", "id": 1, "session_id": "session:1",
+            "block_id": "block:1", "creator": "test.last", "flavor": "default"}),
+        );
+        assert_eq!(next(), json!({"type": "reply", "id": 1}));
+        say(
+            json!({"type": "block.event", "block_id": "block:1", "seq": 1,
+            "event": {"type": "session_view_changed", "payload": {}}}),
+        );
+        assert_eq!(
+            next(),
+            json!({"type": "ack", "block_id": "block:1", "seq": 1})
+        );
+
+        say(
+            json!({"type": "terminal.open", "id": 2, "block_id": "block:1", "stream_id": 1,
+            "token": "HKcSErUgcGYEYR-2clahxw",
+            "size": {"columns": 30, "rows": 4, "cell_width": 8, "cell_height": 16}}),
+        );
+        let (mut data, _) = listener.accept().unwrap();
+        data.set_read_timeout(Some(SLOW)).unwrap();
+        assert_eq!(next(), json!({"type": "reply", "id": 2}));
+        assert!(until(&mut data, "nothing 30").starts_with('\u{1}'));
+
+        data.write_all(b"\x01\0\0\0\x03\x1b[A").unwrap();
+        until(&mut data, "arrow_up 30");
+        let action = next();
+        assert_eq!(action["action"]["payload"]["name"], "typed");
+        data.write_all(b"\x02\0\0\0\x10\0\0\0\x3c\0\0\0\x09\0\0\0\x08\0\0\0\x10")
+            .unwrap();
+        until(&mut data, "arrow_up 60");
+
+        say(json!({"type": "something.new", "id": 3}));
+        assert_eq!(next()["error"]["code"], "method_not_found");
+        drop(data);
+        assert_eq!(next()["type"], "data.closed");
+        say(json!({"type": "shutdown", "grace_ms": 1000}));
+        assert_eq!(next()["type"], "bye");
+        server.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

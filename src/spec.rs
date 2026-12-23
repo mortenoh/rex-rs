@@ -1,0 +1,325 @@
+//! What a block type is called and what it offers, in the form that
+//! `block_creator.list` asks for.
+
+use serde_json::{Map, Value, json};
+
+/// The method and the event that the library adds to every block.
+pub const SCREEN: &str = "screen";
+pub const CHANGED: &str = "changed";
+
+/// Server 1.1 gives every block that it draws the methods of a terminal, and
+/// refuses a block type that has one of the same name.
+const TERMINAL: [&str; 23] = [
+    "blob_read",
+    "clear",
+    "clipboard_read",
+    "download_begin",
+    "drop",
+    "format",
+    "input",
+    "input_mode",
+    "list_dir",
+    "modes",
+    "ports",
+    "process",
+    "program_resume_records",
+    "program_status",
+    "pwd",
+    "reset",
+    "resize",
+    "set_theme",
+    "size",
+    "title",
+    "upload_begin",
+    "write",
+    "drag",
+];
+
+#[derive(Clone, Debug)]
+pub struct Spec {
+    creator: String,
+    title: String,
+    description: String,
+    options: Value,
+    methods: Vec<Method>,
+    events: Map<String, Value>,
+    releases: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Method {
+    name: String,
+    description: String,
+    args: Value,
+    result: Value,
+    actions: Vec<Value>,
+}
+
+impl Spec {
+    /// `creator` names the block type, such as `com.example.counter`. Blocks
+    /// are made from the flavor `CREATOR.default`.
+    pub fn new(creator: &str, title: &str, description: &str) -> Self {
+        Self {
+            creator: creator.into(),
+            title: title.into(),
+            description: description.into(),
+            options: object(json!({})),
+            methods: Vec::new(),
+            events: Map::new(),
+            releases: false,
+        }
+    }
+
+    /// Asks for an event also when a key is let go, as games need. Whether one
+    /// comes depends on the app: `rex send-key` sends none.
+    pub fn releases(mut self) -> Self {
+        self.releases = true;
+        self
+    }
+
+    pub(crate) fn wants_releases(&self) -> bool {
+        self.releases
+    }
+
+    /// The JSON Schema properties of the options. Rex 1.0.1 shows them and
+    /// does not check them; `Block::Options` does the checking.
+    pub fn options(mut self, properties: Value) -> Self {
+        self.options = object(properties);
+        self
+    }
+
+    pub fn method(mut self, method: Method) -> Self {
+        self.methods.push(method);
+        self
+    }
+
+    pub fn event(mut self, name: &str, properties: Value) -> Self {
+        self.events.insert(name.into(), object(properties));
+        self
+    }
+
+    pub fn creator(&self) -> &str {
+        &self.creator
+    }
+
+    pub fn flavor(&self) -> String {
+        format!("{}.default", self.creator)
+    }
+
+    pub fn has_method(&self, name: &str) -> bool {
+        name == SCREEN || self.methods.iter().any(|m| m.name == name)
+    }
+
+    pub fn has_event(&self, name: &str) -> bool {
+        name == CHANGED || self.events.contains_key(name)
+    }
+
+    /// Rex 1.0.1 loads a creator with a bad name, and then fails to make or
+    /// restore any session. So a bad name has to stop here.
+    pub fn check(&self) -> Result<(), String> {
+        let name = &self.creator;
+        let ok = |label: &str| {
+            !label.is_empty()
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        };
+        if !name.contains('.') || !name.split('.').all(ok) {
+            return Err(format!(
+                "creator name {name:?}: use two or more labels with dots between them, each of a-z, 0-9 and -"
+            ));
+        }
+        if name.starts_with("com.superlogical.") {
+            return Err(format!("creator name {name:?} belongs to Rex"));
+        }
+        if self.title.is_empty() || self.description.is_empty() {
+            return Err(format!("{name}: Rex wants a title and a description"));
+        }
+        let mut seen = vec![SCREEN];
+        for m in &self.methods {
+            if seen.contains(&m.name.as_str()) {
+                return Err(format!("{name}: method {:?} is there twice", m.name));
+            }
+            if TERMINAL.contains(&m.name.as_str()) {
+                return Err(format!(
+                    "{name}: method {:?} is one of Rex's own from Server 1.1 on",
+                    m.name
+                ));
+            }
+            seen.push(&m.name);
+        }
+        if self.events.contains_key(CHANGED) {
+            return Err(format!("{name}: the library declares {CHANGED:?} itself"));
+        }
+        Ok(())
+    }
+
+    /// Server 1.1 puts the creator's name before the flavor's itself, wants to
+    /// know that the block draws like a terminal program, and gets no
+    /// `changed`.
+    pub(crate) fn for_pipes(&self) -> Value {
+        let mut v = self.to_json();
+        if let Some(flavor) = v["flavors"][0].as_object_mut() {
+            flavor.remove("flavor");
+            flavor.insert("ui".into(), json!(["terminal"]));
+        }
+        if let Some(events) = v["api"]["events"].as_object_mut() {
+            events.remove(CHANGED);
+        }
+        v
+    }
+
+    pub fn to_json(&self) -> Value {
+        let screen = Method::new(SCREEN, "Draw the block as text, at a size you choose.")
+            .args(json!({
+                "columns": {"type": "integer", "description": "Defaults to 80."},
+                "rows": {"type": "integer", "description": "Defaults to 24."},
+                "format": {"type": "string", "enum": ["text", "ansi"], "description": "Defaults to text."},
+            }))
+            .returns(json!({
+                "columns": {"type": "integer"},
+                "rows": {"type": "integer"},
+                "lines": {"type": "array", "items": {"type": "string"}},
+            }));
+        let methods: Map<_, _> = self
+            .methods
+            .iter()
+            .chain([&screen])
+            .map(|m| (m.name.clone(), m.to_json()))
+            .collect();
+        let mut events = self.events.clone();
+        events.insert(CHANGED.into(), object(json!({})));
+        json!({
+            "name": self.creator,
+            "title": self.title,
+            "description": self.description,
+            "flavors": [{
+                "name": "default",
+                "flavor": self.flavor(),
+                "title": self.title,
+                "description": self.description,
+                "options_schema": self.options,
+            }],
+            "api": {"methods": methods, "events": events},
+        })
+    }
+}
+
+impl Method {
+    pub fn new(name: &str, description: &str) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            args: object(json!({})),
+            result: json!({"type": "object"}),
+            actions: Vec::new(),
+        }
+    }
+
+    pub fn args(mut self, properties: Value) -> Self {
+        self.args = object(properties);
+        self
+    }
+
+    pub fn returns(mut self, properties: Value) -> Self {
+        self.result = object(properties);
+        self
+    }
+
+    /// For a result that has its shape from elsewhere, or has too many fields.
+    pub fn returns_anything(mut self) -> Self {
+        self.result = json!({"type": "object"});
+        self
+    }
+
+    /// Something a person can choose, such as in the command palette. It calls
+    /// the method with `args`, which are fixed. Rex leaves out an action that
+    /// has the method's own name and also has `args`.
+    pub fn action(mut self, name: &str, title: &str, args: Value) -> Self {
+        let mut action = json!({"name": name, "title": title});
+        if !args.is_null() {
+            action["args"] = args;
+        }
+        self.actions.push(action);
+        self
+    }
+
+    fn to_json(&self) -> Value {
+        let mut v = json!({
+            "description": self.description,
+            "input_schema": self.args,
+            "output_schema": self.result,
+        });
+        if !self.actions.is_empty() {
+            v["actions"] = json!(self.actions);
+        }
+        v
+    }
+}
+
+fn object(properties: Value) -> Value {
+    json!({"type": "object", "properties": properties, "additionalProperties": false})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_names_that_break_the_server() {
+        let check = |n: &str| Spec::new(n, "T", "D").check();
+        assert_eq!(check("com.example.counter"), Ok(()));
+        assert_eq!(check("com.my-name.x9"), Ok(()));
+        for bad in [
+            "com.my_name.x",
+            "com.Example.x",
+            "counter",
+            "com..x",
+            "com.x.",
+            "com.-x",
+            "",
+            "com.superlogical.terminal",
+        ] {
+            assert!(check(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn wants_a_title_and_a_description() {
+        assert!(Spec::new("a.b", "", "D").check().is_err());
+        assert!(Spec::new("a.b", "T", "").check().is_err());
+    }
+
+    #[test]
+    fn refuses_a_method_twice_and_the_librarys_own() {
+        let spec = |a, b| {
+            Spec::new("a.b", "T", "D")
+                .method(Method::new(a, ""))
+                .method(Method::new(b, ""))
+                .check()
+        };
+        assert_eq!(spec("one", "two"), Ok(()));
+        assert!(spec("one", "one").is_err());
+        assert!(spec("one", "screen").is_err());
+        assert!(spec("one", "reset").is_err());
+    }
+
+    #[test]
+    fn describes_itself_as_the_server_wants() {
+        let v = Spec::new("a.b", "Title", "What it does")
+            .method(Method::new("add", "Add").action("add_one", "Add One", json!({"by": 1})))
+            .event("full", json!({"n": {"type": "integer"}}))
+            .to_json();
+        assert_eq!(v["name"], "a.b");
+        assert_eq!(v["flavors"][0]["flavor"], "a.b.default");
+        assert_eq!(
+            v["api"]["methods"]["add"]["actions"][0],
+            json!({"name": "add_one", "title": "Add One", "args": {"by": 1}})
+        );
+        assert!(v["api"]["methods"]["screen"].is_object());
+        assert_eq!(v["api"]["events"]["full"]["type"], "object");
+        assert!(v["api"]["events"]["changed"].is_object());
+    }
+}
