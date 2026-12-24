@@ -13,4 +13,8 @@ rest:
   or in a folder below the one named by `REX_EMULATOR_SAVES`
 - the methods `play`, `press` and `status`, for scripts and tests
 
+An emulator that can also be copied while it runs may implement `learn::Learner`. The
+program `learn::run` then plays all games of a folder by itself, looking for pictures
+that it has not seen, and saves the buttons of the best run of each.
+
 It knows no console and has no games.

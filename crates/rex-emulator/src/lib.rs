@@ -21,6 +21,7 @@
 
 mod console;
 mod emulator;
+pub mod learn;
 pub mod library;
 mod view;
 
