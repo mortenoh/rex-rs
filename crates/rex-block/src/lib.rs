@@ -13,6 +13,7 @@ mod input;
 mod log;
 mod picture;
 mod pipes;
+mod placed;
 pub mod screen;
 mod serve;
 mod spec;

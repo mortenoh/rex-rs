@@ -44,6 +44,7 @@ pub struct Spec {
     methods: Vec<Method>,
     events: Map<String, Value>,
     releases: bool,
+    closing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +68,7 @@ impl Spec {
             methods: Vec::new(),
             events: Map::new(),
             releases: false,
+            closing: false,
         }
     }
 
@@ -75,6 +77,18 @@ impl Spec {
     pub fn releases(mut self) -> Self {
         self.releases = true;
         self
+    }
+
+    /// Asks for [`Event::Shown`](crate::Event::Shown) also when a person closes
+    /// the pane, and when they undo that. A block that makes a sound wants it.
+    /// It costs one more program, `rex events`, while such a block is there.
+    pub fn closing(mut self) -> Self {
+        self.closing = true;
+        self
+    }
+
+    pub(crate) fn wants_closing(&self) -> bool {
+        self.closing
     }
 
     pub(crate) fn wants_releases(&self) -> bool {

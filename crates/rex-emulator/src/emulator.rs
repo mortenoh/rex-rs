@@ -572,6 +572,7 @@ impl<C: Console> Block for Emulator<C> {
                 "mute": {"type": "boolean"},
             }))
             .releases()
+            .closing()
             .method(
                 Method::new("play", "Start the first game with these words in its name. The shortest name wins.")
                     .args(json!({"name": string}))

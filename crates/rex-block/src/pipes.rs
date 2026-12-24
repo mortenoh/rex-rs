@@ -1,7 +1,7 @@
 //! The start of Server 1.1: lines of JSON over two pipes, and for each block a
 //! socket on which it is a terminal program. Seen on 1.1.0-preview.2.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::input::Input;
 use crate::picture::{self, Picture, Room, from_base64url};
+use crate::placed::{self, Watch};
 use crate::spec::CHANGED;
 use crate::wire::{Notice, Outgoing, Reply, Request};
 use crate::{Error, Event, Host, log, screen};
@@ -47,6 +48,8 @@ enum Arrived {
     Gone,
     Frame(u64, u8, Vec<u8>),
     Closed(u64),
+    /// The blocks that are in a window.
+    Placed(HashSet<String>),
 }
 
 struct Terminal {
@@ -72,6 +75,21 @@ struct Server<W: Write> {
     opened: u64,
     numbers: HashMap<String, u64>,
     arrive: Sender<Arrived>,
+    /// Off in tests, where there is no Rex to ask.
+    may_watch: bool,
+    watch: Option<Watch>,
+    looks: HashMap<String, Looks>,
+}
+
+/// What is known about who sees a block.
+#[derive(Default)]
+struct Looks {
+    /// It had a terminal at some time.
+    opened: bool,
+    placed: bool,
+    /// It was in a window and is no more.
+    gone: bool,
+    told: Option<bool>,
 }
 
 /// Runs until the server says so or goes away.
@@ -88,10 +106,15 @@ pub fn serve(pipes: &str, host: Host) -> io::Result<()> {
     let mut fds = pipes.split(',');
     let input = open(fds.next(), false)?;
     let output = open(fds.next(), true)?;
-    run(input, output, host)
+    run(input, output, host, true)
 }
 
-fn run(input: impl Read + Send + 'static, out: impl Write, host: Host) -> io::Result<()> {
+fn run(
+    input: impl Read + Send + 'static,
+    out: impl Write,
+    host: Host,
+    may_watch: bool,
+) -> io::Result<()> {
     let (arrive, arrivals) = channel();
     let lines = arrive.clone();
     thread::spawn(move || {
@@ -111,6 +134,9 @@ fn run(input: impl Read + Send + 'static, out: impl Write, host: Host) -> io::Re
         opened: 0,
         numbers: HashMap::new(),
         arrive,
+        may_watch,
+        watch: None,
+        looks: HashMap::new(),
     };
     server.run(&arrivals)
 }
@@ -130,6 +156,7 @@ impl<W: Write> Server<W> {
                 }
                 Ok(Arrived::Frame(number, kind, bytes)) => self.frame(number, kind, &bytes)?,
                 Ok(Arrived::Closed(number)) => self.closed(number)?,
+                Ok(Arrived::Placed(blocks)) => self.placed(&blocks)?,
                 Ok(Arrived::Gone) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -169,11 +196,14 @@ impl<W: Write> Server<W> {
                 let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
                 m["flavor"] = format!("{}.{}", text(creator), text(flavor)).into();
                 self.ask(&kind, m, false)?;
+                self.watch_or_not();
             }
             "block.snapshot" => self.ask(&kind, m, false)?,
             "block.close" => {
                 self.ask(&kind, m, false)?;
                 self.hang_up(&block, |_| true);
+                self.looks.remove(&block);
+                self.watch_or_not();
             }
             "block.call" => self.ask("block.method", m, true)?,
             "block.event" => {
@@ -190,11 +220,9 @@ impl<W: Write> Server<W> {
             }
             "terminal.open" => {
                 let result = self.open(&block, &m).map(|()| Value::Null);
-                let first = result.is_ok() && self.views(&block) == 1;
+                self.looks.entry(block.clone()).or_default().opened |= result.is_ok();
                 self.reply(&m["id"], result)?;
-                if first {
-                    self.shown(&block, true)?;
-                }
+                self.look(&block)?;
                 self.paint(&block)?;
             }
             "data.cancel" => {
@@ -378,17 +406,46 @@ impl<W: Write> Server<W> {
         self.send(&json!({"type": "data.closed", "block_id": t.block,
             "stream_id": t.stream, "code": 1, "count": t.sent,
             "message": "the terminal was closed", "terminal_result": "failed"}))?;
-        if self.views(&t.block) == 0 && self.host.has(&t.block) {
-            self.shown(&t.block, false)?;
+        self.look(&t.block)
+    }
+
+    fn watch_or_not(&mut self) {
+        if self.host.wanting_closing().is_empty() {
+            self.watch = None;
+        } else if self.may_watch && self.watch.is_none() {
+            let arrive = self.arrive.clone();
+            self.watch = placed::watch(move |b| arrive.send(Arrived::Placed(b)).is_ok());
+        }
+    }
+
+    fn placed(&mut self, blocks: &HashSet<String>) -> io::Result<()> {
+        for block in self.host.wanting_closing() {
+            let looks = self.looks.entry(block.clone()).or_default();
+            let placed = blocks.contains(&block);
+            // One that never was in a window is there for a program to use.
+            looks.gone = !placed && (looks.placed || looks.gone);
+            looks.placed = placed;
+            self.look(&block)?;
         }
         Ok(())
     }
 
-    fn views(&self, block: &str) -> usize {
-        self.terminals.values().filter(|t| t.block == block).count()
-    }
-
-    fn shown(&mut self, block: &str, shown: bool) -> io::Result<()> {
+    /// Tells the block if someone sees it, when that is new.
+    fn look(&mut self, block: &str) -> io::Result<()> {
+        if !self.host.has(block) {
+            return Ok(());
+        }
+        let viewed = self.terminals.values().any(|t| t.block == block);
+        let looks = self.looks.entry(block.into()).or_default();
+        let shown = !looks.gone && (viewed || !looks.opened);
+        let news = match looks.told {
+            None => looks.gone || viewed,
+            Some(told) => told != shown,
+        };
+        if !news {
+            return Ok(());
+        }
+        looks.told = Some(shown);
         let out = self.host.input(block, Event::Shown(shown), Instant::now());
         self.tell(out)
     }
@@ -526,7 +583,9 @@ mod tests {
         type State = ();
 
         fn spec() -> Spec {
-            Spec::new("test.watched", "Watched", "Says who looks.").event("shown", json!({}))
+            Spec::new("test.watched", "Watched", "Says who looks.")
+                .event("shown", json!({}))
+                .closing()
         }
         fn new(_: Value, _: Option<()>, _: &mut Cx<'_>) -> Result<Self, Error> {
             Ok(Self)
@@ -554,6 +613,70 @@ mod tests {
         }
     }
 
+    /// Rex keeps the terminal of a closed pane open, for "Undo Close".
+    #[test]
+    fn a_closed_pane_is_not_shown_though_its_terminal_is_open() {
+        let mut host = Host::new(Store::none());
+        host.add::<Watched>().unwrap();
+        let mut server = Server {
+            out: Vec::new(),
+            host,
+            endpoint: String::new(),
+            terminals: HashMap::new(),
+            opened: 0,
+            numbers: HashMap::new(),
+            arrive: channel().0,
+            may_watch: false,
+            watch: None,
+            looks: HashMap::new(),
+        };
+        for id in ["block:1", "block:2"] {
+            let make = json!({"type": "block.create", "id": 1, "session_id": "session:1",
+                "block_id": id, "creator": "test.watched", "flavor": "default"});
+            assert!(server.line(&make.to_string()).unwrap());
+        }
+        let room = Room {
+            columns: 20,
+            rows: 4,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let terminal = Terminal {
+            stream: 1,
+            block: "block:1".into(),
+            socket: UnixStream::pair().unwrap().0,
+            room,
+            input: Input::default(),
+            sent: 0,
+            lines: Vec::new(),
+            picture: None,
+            asked: false,
+        };
+        server.terminals.insert(1, terminal);
+        server.looks.entry("block:1".into()).or_default().opened = true;
+        server.look("block:1").unwrap();
+
+        let mut told = |blocks: &[&str]| {
+            server.out.clear();
+            let blocks = blocks.iter().map(|b| b.to_string()).collect();
+            server.placed(&blocks).unwrap();
+            let out = String::from_utf8(server.out.clone()).unwrap();
+            out.lines()
+                .map(|l| {
+                    let m: Value = serde_json::from_str(l).unwrap();
+                    let shown = m["action"]["payload"]["payload"].as_bool().unwrap();
+                    (m["block_id"].as_str().unwrap().to_owned(), shown)
+                })
+                .collect::<Vec<_>>()
+        };
+        // The list can be older than the block, and the second has no window.
+        assert_eq!(told(&[]), []);
+        assert_eq!(told(&["block:1"]), []);
+        assert_eq!(told(&[]), [("block:1".into(), false)]);
+        assert_eq!(told(&[]), []);
+        assert_eq!(told(&["block:1"]), [("block:1".into(), true)]);
+    }
+
     /// The messages are from a trace of 1.1.0-preview.2, shortened.
     #[test]
     fn a_block_is_made_drawn_typed_in_and_resized() {
@@ -570,7 +693,7 @@ mod tests {
             let mut host = Host::new(Store::none());
             host.add::<Last>().unwrap();
             host.add::<Watched>().unwrap();
-            run(input, output, host).unwrap();
+            run(input, output, host, false).unwrap();
         });
         let mut hear = BufReader::new(hear);
         let mut next = || {

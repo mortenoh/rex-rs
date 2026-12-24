@@ -10,8 +10,9 @@ pub enum Event {
     Focus(bool),
     /// Someone began to look at the block, or nobody does any more. A pane that
     /// a person closes goes on for some minutes, so that it can be opened
-    /// again, and Rex says nothing else about it: stop sound and other work
-    /// here. Only from Server 1.1 on.
+    /// again: stop sound and other work here. Rex itself is silent about such a
+    /// pane, so ask for it with [`Spec::closing`](crate::Spec::closing). Only
+    /// from Server 1.1 on.
     Shown(bool),
     /// An event of another block in the same session, such as a terminal's
     /// `process_changed`. A block does not get its own events back.

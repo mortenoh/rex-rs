@@ -154,6 +154,13 @@ impl Host {
         })
     }
 
+    /// The blocks that want to hear when their pane is closed.
+    pub(crate) fn wanting_closing(&self) -> Vec<String> {
+        let wants = |l: &Live| self.kinds[l.kind].spec.wants_closing();
+        let some = self.blocks.iter().filter(|(_, l)| wants(l));
+        some.map(|(id, _)| id.clone()).collect()
+    }
+
     pub(crate) fn wants_releases(&self, id: &str) -> bool {
         let live = self.blocks.get(id);
         live.is_some_and(|l| self.kinds[l.kind].spec.wants_releases())
