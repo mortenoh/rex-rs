@@ -50,6 +50,8 @@ enum Arrived {
     Gone,
     Frame(u64, u8, Vec<u8>),
     Closed(u64),
+    /// So many bytes of a drawing are on their way to the app.
+    Written(u64, usize),
     /// The blocks that are in a window.
     Placed(HashSet<String>),
 }
@@ -65,6 +67,12 @@ struct Terminal {
     lines: Vec<String>,
     picture: Option<Picture>,
     asked: bool,
+    /// A thread writes the drawings, so that a slow app does not hold up the
+    /// blocks. While it is busy the next ones are left out, and then comes the
+    /// newest.
+    writer: Sender<Vec<u8>>,
+    busy: bool,
+    behind: bool,
 }
 
 struct Server<W: Write> {
@@ -158,6 +166,7 @@ impl<W: Write> Server<W> {
                 }
                 Ok(Arrived::Frame(number, kind, bytes)) => self.frame(number, kind, &bytes)?,
                 Ok(Arrived::Closed(number)) => self.closed(number)?,
+                Ok(Arrived::Written(number, bytes)) => self.written(number, bytes)?,
                 Ok(Arrived::Placed(blocks)) => self.placed(&blocks)?,
                 Ok(Arrived::Gone) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -363,6 +372,7 @@ impl<W: Write> Server<W> {
             }
             let _ = arrive.send(Arrived::Closed(number));
         });
+        let writer = write(number, &socket, self.arrive.clone()).map_err(Error::internal)?;
         let terminal = Terminal {
             stream,
             block: block.into(),
@@ -373,6 +383,9 @@ impl<W: Write> Server<W> {
             lines: Vec::new(),
             picture: None,
             asked: false,
+            writer,
+            busy: false,
+            behind: false,
         };
         self.terminals.insert(number, terminal);
         Ok(())
@@ -455,8 +468,25 @@ impl<W: Write> Server<W> {
         self.tell(out)
     }
 
+    fn written(&mut self, number: u64, bytes: usize) -> io::Result<()> {
+        let Some(t) = self.terminals.get_mut(&number) else {
+            return Ok(());
+        };
+        t.sent += bytes as u64;
+        t.busy = false;
+        if std::mem::take(&mut t.behind) {
+            let block = t.block.clone();
+            self.paint(&block)?;
+        }
+        Ok(())
+    }
+
     fn paint(&mut self, block: &str) -> io::Result<()> {
         for t in self.terminals.values_mut().filter(|t| t.block == block) {
+            if t.busy {
+                t.behind = true;
+                continue;
+            }
             let drawn = self.host.draw(block, t.room);
             let (buffer, picture) = match drawn {
                 Ok(d) => d,
@@ -470,17 +500,31 @@ impl<W: Write> Server<W> {
                 continue;
             }
             let out = format!("{DRAW}{out}{DRAWN}");
-            match t.socket.write_all(out.as_bytes()) {
-                Ok(()) => t.sent += out.len() as u64,
-                Err(e) => {
-                    log::line(&format!("{block}: {e}"));
-                    // Ends the reader too, which then reports it.
-                    let _ = t.socket.shutdown(Shutdown::Both);
-                }
-            }
+            // It fails only when the socket is closed, which its reader reports.
+            t.busy = t.writer.send(out.into_bytes()).is_ok();
         }
         Ok(())
     }
+}
+
+/// Ends when the terminal is dropped, or when the app is gone.
+fn write(number: u64, socket: &UnixStream, done: Sender<Arrived>) -> io::Result<Sender<Vec<u8>>> {
+    let mut socket = socket.try_clone()?;
+    let (writer, drawings) = channel::<Vec<u8>>();
+    thread::spawn(move || {
+        for drawing in drawings {
+            if let Err(e) = socket.write_all(&drawing) {
+                log::line(&format!("terminal {number}: {e}"));
+                // Ends the reader too, which then reports it.
+                let _ = socket.shutdown(Shutdown::Both);
+                return;
+            }
+            if done.send(Arrived::Written(number, drawing.len())).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(writer)
 }
 
 impl Terminal {
@@ -656,6 +700,9 @@ mod tests {
             lines: Vec::new(),
             picture: None,
             asked: false,
+            writer: channel().0,
+            busy: false,
+            behind: false,
         };
         server.terminals.insert(1, terminal);
         server.looks.entry("block:1".into()).or_default().opened = true;
