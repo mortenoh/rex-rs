@@ -159,6 +159,10 @@ impl Host {
         live.is_some_and(|l| self.kinds[l.kind].spec.wants_releases())
     }
 
+    pub(crate) fn has(&self, id: &str) -> bool {
+        self.blocks.contains_key(id)
+    }
+
     /// Something typed in the block's terminal.
     pub(crate) fn input(&mut self, id: &str, event: Event, now: Instant) -> Vec<Outgoing> {
         let mut out = Vec::new();

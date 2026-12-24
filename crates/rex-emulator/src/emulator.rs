@@ -147,6 +147,8 @@ struct Emulator<C: Console> {
     message: Option<String>,
     /// The pane has the keyboard.
     focus: bool,
+    /// The game waits because nobody looks, and not because it was told to.
+    hidden: bool,
     /// The last keys, and the buttons that the console saw since a game began.
     keys: VecDeque<(Instant, String)>,
     seen: u32,
@@ -230,6 +232,7 @@ impl<C: Console> Emulator<C> {
         self.keep();
         self.running = None;
         self.audio = None;
+        self.hidden = false;
         self.held.clear();
         self.pressed.clear();
         self.state.game = None;
@@ -246,6 +249,27 @@ impl<C: Console> Emulator<C> {
         match Audio::open(self.state.output.as_deref()) {
             Ok(audio) => self.audio = Some(audio),
             Err(e) => self.message = Some(format!("no sound: {e}")),
+        }
+    }
+
+    /// A closed pane lives on for minutes, in case it is opened again. The game
+    /// waits for that without a sound, and then goes on where it was.
+    fn shown(&mut self, shown: bool, cx: &mut Cx<'_>) {
+        let Some(r) = &mut self.running else { return };
+        if !shown {
+            self.hidden |= !r.paused;
+            r.paused = true;
+            self.held.clear();
+            self.audio = None;
+            self.keep();
+            return;
+        }
+        if std::mem::take(&mut self.hidden) {
+            (r.paused, r.next) = (false, Instant::now());
+            cx.wake_in(Duration::ZERO);
+        }
+        if self.audio.is_none() {
+            self.sound();
         }
     }
 
@@ -605,6 +629,7 @@ impl<C: Console> Block for Emulator<C> {
             sound: Vec::new(),
             message: None,
             focus: false,
+            hidden: false,
             keys: VecDeque::new(),
             seen: 0,
         };
@@ -651,6 +676,7 @@ impl<C: Console> Block for Emulator<C> {
                 let Pause { paused } = serde_json::from_value(args).map_err(Error::bad_request)?;
                 let r = self.playing()?;
                 (r.paused, r.next) = (paused, Instant::now());
+                self.hidden = false;
                 cx.wake_in(Duration::ZERO);
                 cx.redraw();
                 Ok(json!({}))
@@ -693,6 +719,7 @@ impl<C: Console> Block for Emulator<C> {
             self.keys.push_front((Instant::now(), what));
         }
         match event {
+            Event::Shown(shown) => self.shown(shown, cx),
             Event::Key(key) if self.running.is_some() => self.in_game(&key, cx),
             Event::Key(key) => self.in_list(&key, cx),
             // Else a key that was held when the pane lost the keyboard stays so.

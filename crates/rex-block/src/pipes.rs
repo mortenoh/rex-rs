@@ -18,7 +18,7 @@ use crate::input::Input;
 use crate::picture::{self, Picture, Room, from_base64url};
 use crate::spec::CHANGED;
 use crate::wire::{Notice, Outgoing, Reply, Request};
-use crate::{Error, Host, log, screen};
+use crate::{Error, Event, Host, log, screen};
 
 /// Holds the numbers of the two pipes, to read from and to write to.
 pub const PIPES: &str = "REX_PLUGIN_PIPES";
@@ -190,7 +190,11 @@ impl<W: Write> Server<W> {
             }
             "terminal.open" => {
                 let result = self.open(&block, &m).map(|()| Value::Null);
+                let first = result.is_ok() && self.views(&block) == 1;
                 self.reply(&m["id"], result)?;
+                if first {
+                    self.shown(&block, true)?;
+                }
                 self.paint(&block)?;
             }
             "data.cancel" => {
@@ -373,7 +377,20 @@ impl<W: Write> Server<W> {
         };
         self.send(&json!({"type": "data.closed", "block_id": t.block,
             "stream_id": t.stream, "code": 1, "count": t.sent,
-            "message": "the terminal was closed", "terminal_result": "failed"}))
+            "message": "the terminal was closed", "terminal_result": "failed"}))?;
+        if self.views(&t.block) == 0 && self.host.has(&t.block) {
+            self.shown(&t.block, false)?;
+        }
+        Ok(())
+    }
+
+    fn views(&self, block: &str) -> usize {
+        self.terminals.values().filter(|t| t.block == block).count()
+    }
+
+    fn shown(&mut self, block: &str, shown: bool) -> io::Result<()> {
+        let out = self.host.input(block, Event::Shown(shown), Instant::now());
+        self.tell(out)
     }
 
     fn paint(&mut self, block: &str) -> io::Result<()> {
@@ -502,6 +519,27 @@ mod tests {
         }
     }
 
+    struct Watched;
+
+    impl Block for Watched {
+        type Options = Value;
+        type State = ();
+
+        fn spec() -> Spec {
+            Spec::new("test.watched", "Watched", "Says who looks.").event("shown", json!({}))
+        }
+        fn new(_: Value, _: Option<()>, _: &mut Cx<'_>) -> Result<Self, Error> {
+            Ok(Self)
+        }
+        fn state(&self) {}
+        fn draw(&self, _: &mut Buffer) {}
+        fn event(&mut self, event: crate::Event, cx: &mut Cx<'_>) {
+            if let crate::Event::Shown(shown) = event {
+                cx.emit("shown", json!(shown));
+            }
+        }
+    }
+
     fn until(socket: &mut UnixStream, wanted: &str) -> String {
         let mut all = Vec::new();
         let mut some = [0; 1024];
@@ -531,6 +569,7 @@ mod tests {
         let server = thread::spawn(move || {
             let mut host = Host::new(Store::none());
             host.add::<Last>().unwrap();
+            host.add::<Watched>().unwrap();
             run(input, output, host).unwrap();
         });
         let mut hear = BufReader::new(hear);
@@ -609,6 +648,31 @@ mod tests {
         assert_eq!(next()["error"]["code"], "method_not_found");
         drop(data);
         assert_eq!(next()["type"], "data.closed");
+
+        // Two look at this one. It hears of the first to come and the last to go.
+        say(
+            json!({"type": "block.create", "id": 8, "session_id": "session:1",
+            "block_id": "block:3", "creator": "test.watched", "flavor": "default"}),
+        );
+        assert_eq!(next(), json!({"type": "reply", "id": 8}));
+        let mut views = Vec::new();
+        for id in [9, 10] {
+            say(
+                json!({"type": "terminal.open", "id": id, "block_id": "block:3", "stream_id": id,
+                "token": "HKcSErUgcGYEYR-2clahxw",
+                "size": {"columns": 20, "rows": 4, "cell_width": 8, "cell_height": 16}}),
+            );
+            views.push(listener.accept().unwrap().0);
+            assert_eq!(next(), json!({"type": "reply", "id": id}));
+            if id == 9 {
+                assert_eq!(next()["action"]["payload"]["payload"], true);
+            }
+        }
+        views.pop();
+        assert_eq!(next()["type"], "data.closed");
+        views.pop();
+        assert_eq!(next()["type"], "data.closed");
+        assert_eq!(next()["action"]["payload"]["payload"], false);
         say(json!({"type": "shutdown", "grace_ms": 1000}));
         assert_eq!(next()["type"], "bye");
         server.join().unwrap();
