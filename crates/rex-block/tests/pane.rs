@@ -54,8 +54,16 @@ impl Block for Diary {
         }
     }
     fn picture(&self, room: Room) -> Option<Picture> {
-        let side = if self.big { 600 } else { 2 };
+        let side = if self.big { 350 } else { 2 };
         let mut picture = Picture::new(Rect::new(0, 0, room.columns, room.rows), side, side);
+        if self.big {
+            // Noise does not compress, so one picture is more than a socket can buffer.
+            let mut noise = 1u32;
+            picture.rgb.fill_with(|| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (noise >> 24) as u8
+            });
+        }
         picture.set(1, 0, [self.ticks as u8, 7, 9]);
         Some(picture)
     }
