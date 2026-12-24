@@ -722,12 +722,13 @@ impl<C: Console> Block for Emulator<C> {
         let due = if r.paused { 0 } else { r.pace.due() };
         for _ in 0..due {
             self.frame();
-        }
-        if self.pads.pressed() & buttons::HOME != 0 {
-            self.leave();
-            self.look();
-            cx.redraw();
-            return self.pads_in_list(cx);
+            // Every frame reads the controllers, so the next one would forget the press.
+            if self.pads.pressed() & buttons::HOME != 0 {
+                self.leave();
+                self.look();
+                cx.redraw();
+                return self.pads_in_list(cx);
+            }
         }
         let Some(r) = &mut self.running else { return };
         if r.paused {
