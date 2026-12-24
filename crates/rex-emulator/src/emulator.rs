@@ -994,5 +994,10 @@ impl<C: Console> Block for Emulator<C> {
 
 /// Runs the program as a plugin of Rex, with this console as its block.
 pub fn serve<C: Console>() -> io::Result<()> {
-    Plugin::new().block::<Emulator<C>>().serve()
+    plugin::<C>().serve()
+}
+
+/// The same, to try on [`rex_block::testing::Rex`].
+pub fn plugin<C: Console>() -> Plugin {
+    Plugin::new().block::<Emulator<C>>()
 }

@@ -11,7 +11,7 @@ pub const RIGHT: u16 = 1 << 3;
 /// The four on the right, by their place: X, circle, square and triangle on a
 /// PlayStation controller.
 pub const SOUTH: u16 = 1 << 4;
-const EAST: u16 = 1 << 5;
+pub const EAST: u16 = 1 << 5;
 const WEST: u16 = 1 << 6;
 const NORTH: u16 = 1 << 7;
 pub const L: u16 = 1 << 8;
@@ -46,6 +46,18 @@ pub struct Pads {
     gilrs: Option<Gilrs>,
 }
 
+/// What made-up controllers hold in a test, if there are any.
+#[cfg(test)]
+pub static MADE_UP: std::sync::Mutex<Option<[u16; 2]>> = std::sync::Mutex::new(None);
+
+/// In a test the controllers of this machine do not count.
+fn made_up() -> Option<Option<[u16; 2]>> {
+    #[cfg(test)]
+    return Some(*MADE_UP.lock().unwrap());
+    #[cfg(not(test))]
+    None
+}
+
 impl Pads {
     pub fn open() -> Self {
         Self {
@@ -55,6 +67,9 @@ impl Pads {
 
     /// What the first two controllers hold now.
     pub fn held(&mut self) -> [u16; 2] {
+        if let Some(pads) = made_up() {
+            return pads.unwrap_or_default();
+        }
         let mut held = [0; 2];
         if let Some(gilrs) = &mut self.gilrs {
             while gilrs.next_event().is_some() {}
@@ -66,6 +81,9 @@ impl Pads {
     }
 
     pub fn names(&self) -> Vec<String> {
+        if let Some(pads) = made_up() {
+            return pads.iter().map(|_| "Made-up Pad".into()).collect();
+        }
         let all = self.gilrs.iter().flat_map(|g| g.gamepads());
         all.map(|(_, pad)| pad.name().to_owned()).collect()
     }

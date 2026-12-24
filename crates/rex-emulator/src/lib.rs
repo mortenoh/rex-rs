@@ -28,4 +28,7 @@ mod pads;
 mod view;
 
 pub use console::{Button, Console, Info, Screen};
-pub use emulator::serve;
+pub use emulator::{plugin, serve};
+
+#[cfg(test)]
+mod tests;
