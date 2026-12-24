@@ -90,6 +90,18 @@ fn stick(x: f32, y: f32) -> u16 {
     .fold(0, |all, (_, bit)| all | bit)
 }
 
+pub fn names_of(held: u16) -> Vec<&'static str> {
+    const NAMES: [&str; 13] = [
+        "up", "down", "left", "right", "south", "east", "west", "north", "l", "r", "select",
+        "start", "home",
+    ];
+    let on = NAMES
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| held & (1 << i) != 0);
+    on.map(|(_, name)| *name).collect()
+}
+
 /// The buttons of the console, by their place on its own controller. One with
 /// only A and B has them at the bottom and on the left, and again on the
 /// other two.
@@ -139,6 +151,12 @@ mod tests {
         assert_eq!(of_console(SOUTH, &snes), 2);
         assert_eq!(of_console(EAST | NORTH, &snes), 1 | 4);
         assert_eq!(of_console(WEST | L, &snes), 8 | 16);
+    }
+
+    #[test]
+    fn each_button_has_its_name() {
+        assert_eq!(names_of(UP | SOUTH | HOME), ["up", "south", "home"]);
+        assert_eq!(names_of(L | START), ["l", "start"]);
     }
 
     #[test]

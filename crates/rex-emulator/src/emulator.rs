@@ -36,7 +36,7 @@ const ABOVE: u16 = 3;
 const WHEEL: usize = 3;
 /// How often the list looks at the controllers, with and without one.
 const PADS: Duration = Duration::from_millis(16);
-const NO_PADS: Duration = Duration::from_secs(1);
+const NO_PADS: Duration = Duration::from_millis(100);
 /// A held cross moves on in the list after this many looks, and then at each
 /// fourth.
 const REPEAT: u32 = 24;
@@ -162,6 +162,8 @@ struct Emulator<C: Console> {
     /// What the controllers held at the last look, and for how many looks.
     pads_held: [u16; 2],
     pads_looks: u32,
+    /// All that they ever held, for the method `status`.
+    pads_seen: u16,
     /// What was held when the game began. It is for the list, until let go.
     pads_old: [u16; 2],
     /// The first game in view, and how many there is room for.
@@ -340,6 +342,7 @@ impl<C: Console> Emulator<C> {
             0
         };
         self.pads_held = held;
+        self.pads_seen |= held[0] | held[1];
         (held, new)
     }
 
@@ -676,7 +679,11 @@ impl<C: Console> Emulator<C> {
                 "buttons": C::INFO.buttons.iter().filter(|b| self.seen & b.bit != 0).map(|b| b.name).collect::<Vec<_>>(),
             },
             "message": self.message,
-            "controllers": self.pads.as_ref().map(Pads::names),
+            "controllers": {
+                "names": self.pads.as_ref().map(Pads::names),
+                "held": self.pads_held.map(pads::names_of),
+                "seen": pads::names_of(self.pads_seen),
+            },
             "sound": {
                 "device": a.map(|a| &a.device),
                 "devices": audio::devices(),
@@ -785,6 +792,7 @@ impl<C: Console> Block for Emulator<C> {
             pads: None,
             pads_held: [0; 2],
             pads_looks: 0,
+            pads_seen: 0,
             pads_old: [0; 2],
             top: Cell::new(0),
             rows: Cell::new(1),
@@ -879,6 +887,11 @@ impl<C: Console> Block for Emulator<C> {
             self.keys.truncate(KEYS - 1);
             let what = format!("{} {}", key.action, key.key);
             self.keys.push_front((Instant::now(), what));
+        }
+        // A pane that has the keyboard from the start hears of no focus.
+        if matches!(event, Event::Key(_) | Event::Mouse(_)) && self.pads.is_none() {
+            self.focus = true;
+            self.begin_pads(cx);
         }
         match event {
             Event::Mouse(mouse) if self.running.is_none() => self.mouse_in_list(mouse, cx),
