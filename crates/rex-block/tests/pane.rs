@@ -200,3 +200,48 @@ fn wrong_requests_get_an_answer() {
     let pane = rex.create("test.diary", json!({})).unwrap();
     assert!(pane.call("nothing", json!({})).is_err());
 }
+
+/// Takes longer to wake than it sleeps, like a game on a machine that is too slow.
+struct Busy;
+
+impl Block for Busy {
+    type Options = Value;
+    type State = Value;
+
+    fn spec() -> Spec {
+        Spec::new("test.busy", "Busy", "For tests.")
+            .mouse_movement()
+            .method(Method::new("hello", ""))
+    }
+    fn new(_: Value, _: Option<Value>, cx: &mut Cx<'_>) -> Result<Self, Error> {
+        cx.wake_in(Duration::ZERO);
+        Ok(Self)
+    }
+    fn state(&self) -> Value {
+        Value::Null
+    }
+    fn draw(&self, buffer: &mut Buffer) {
+        buffer.set_string(0, 0, "busy", Style::new());
+    }
+    fn call(&mut self, _: &str, _: Value, _: &mut Cx<'_>) -> Result<Value, Error> {
+        Ok(json!({}))
+    }
+    fn wake(&mut self, cx: &mut Cx<'_>) {
+        std::thread::sleep(Duration::from_millis(50));
+        cx.wake_in(Duration::ZERO);
+    }
+}
+
+#[test]
+fn a_busy_block_still_answers() {
+    let rex = Rex::start(Plugin::new().block::<Busy>());
+    let pane = rex.open("test.busy", json!({}));
+    pane.wait_for("busy");
+    for i in 0..400 {
+        pane.point(i % 70, 5);
+        std::thread::sleep(Duration::from_micros(500));
+    }
+    let start = std::time::Instant::now();
+    pane.call("hello", json!({})).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1));
+}

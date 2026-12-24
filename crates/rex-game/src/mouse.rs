@@ -4,7 +4,9 @@
 //! it reads how far the pointer has moved and puts it back. That works only if the block
 //! runs on the machine that the user sits at, and so far only on macOS.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// How often to look whether another window has come to the front.
@@ -12,13 +14,15 @@ const LOOK: Duration = Duration::from_millis(200);
 /// Notifications go away sooner than this. Any other new window releases the mouse.
 const STAYS: Duration = Duration::from_secs(8);
 
+/// How long a frame waits for the pointer.
+const PATIENCE: Duration = Duration::from_millis(4);
 /// Movements reach the block within this time after the pointer has moved.
 const APART: Duration = Duration::from_secs(1);
 
 type Point = [f64; 2];
 
 /// The pointer of the system, or a pretended one in tests.
-trait Pointer: Send {
+trait Pointer: Send + Sync {
     fn place(&self) -> Option<Point>;
     /// Moves the pointer. Returns false if the system does not allow it.
     fn put(&self, to: Point) -> bool;
@@ -26,17 +30,20 @@ trait Pointer: Send {
     fn windows(&self) -> Vec<u32>;
 }
 
+/// A captured pointer. A thread moves it, because the system sometimes takes longer for that
+/// than a frame lasts.
 struct Held {
-    at: Point,
-    windows: Vec<u32>,
-    looked: Instant,
-    /// When a new window was first seen in front of the others.
-    covered: Option<Instant>,
+    /// Asks the thread to look. The thread ends when this is dropped.
+    look: Sender<()>,
+    /// The movements since the previous look, or nothing if the mouse was released.
+    moves: Receiver<Option<Point>>,
+    /// The thread has not answered yet.
+    waiting: bool,
 }
 
 /// The mouse, which a game can capture and release. Dropping it releases the mouse.
 pub struct Capture {
-    pointer: Option<Box<dyn Pointer>>,
+    pointer: Option<Arc<dyn Pointer>>,
     /// Where the pointer was at the last movement, and since when it has been there.
     noticed: Option<(Point, Instant)>,
     here: bool,
@@ -50,7 +57,7 @@ impl Default for Capture {
 }
 
 impl Capture {
-    fn new(pointer: Option<Box<dyn Pointer>>) -> Self {
+    fn new(pointer: Option<Arc<dyn Pointer>>) -> Self {
         Self {
             pointer,
             noticed: None,
@@ -61,7 +68,7 @@ impl Capture {
 
     /// Captures a pretended pointer that [`simulate`] moves, for tests.
     pub fn simulated() -> Self {
-        Self::new(Some(Box::new(Simulated)))
+        Self::new(Some(Arc::new(Simulated)))
     }
 
     /// Call this whenever the block hears that the mouse has moved. If the pointer of this
@@ -101,11 +108,14 @@ impl Capture {
         if let Some(pointer) = &self.pointer
             && let Some(at) = pointer.place()
         {
+            let (look, looks) = channel();
+            let (tell, moves) = channel();
+            let pointer = pointer.clone();
+            thread::spawn(move || hold(&*pointer, at, &looks, &tell));
             self.held = Some(Held {
-                at,
-                windows: pointer.windows(),
-                looked: Instant::now(),
-                covered: None,
+                look,
+                moves,
+                waiting: false,
             });
         }
     }
@@ -117,29 +127,61 @@ impl Capture {
     /// How far the mouse has moved to the right and down since the last call, in points of
     /// the screen. Releases the mouse if another window has come to the front.
     pub fn moved(&mut self) -> [f32; 2] {
-        let (Some(pointer), Some(held)) = (&self.pointer, &mut self.held) else {
-            return [0.0; 2];
+        let mut sum = [0.0; 2];
+        let Some(held) = &mut self.held else {
+            return sum;
         };
-        if held.looked.elapsed() >= LOOK {
-            held.looked = Instant::now();
-            if held.is_covered(&pointer.windows()) {
-                self.held = None;
-                return [0.0; 2];
+        if !held.waiting {
+            held.waiting = held.look.send(()).is_ok();
+        }
+        match held.moves.recv_timeout(PATIENCE) {
+            Ok(Some(by)) => {
+                sum = by.map(|m| m as f32);
+                held.waiting = false;
             }
+            // The answer comes with a later frame.
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => self.held = None,
         }
-        let Some(now) = pointer.place() else {
-            self.held = None;
-            return [0.0; 2];
-        };
-        let moved = [now[0] - held.at[0], now[1] - held.at[1]];
-        if moved != [0.0; 2] && !pointer.put(held.at) {
-            self.held = None;
-        }
-        moved.map(|m| m as f32)
+        sum
     }
 }
 
-impl Held {
+/// Reads the pointer and puts it back whenever asked to.
+fn hold(pointer: &dyn Pointer, at: Point, looks: &Receiver<()>, tell: &Sender<Option<Point>>) {
+    let mut cover = Cover::new(pointer.windows());
+    let mut looked = Instant::now();
+    while looks.recv().is_ok() {
+        if looked.elapsed() >= LOOK {
+            looked = Instant::now();
+            if cover.is_covered(&pointer.windows()) {
+                break;
+            }
+        }
+        let Some(now) = pointer.place() else { break };
+        let moved = [now[0] - at[0], now[1] - at[1]];
+        if (moved != [0.0; 2] && !pointer.put(at)) || tell.send(Some(moved)).is_err() {
+            break;
+        }
+    }
+    let _ = tell.send(None);
+}
+
+/// Tells whether another window has come to the front.
+struct Cover {
+    windows: Vec<u32>,
+    /// When a new window was first seen in front of the others.
+    since: Option<Instant>,
+}
+
+impl Cover {
+    fn new(windows: Vec<u32>) -> Self {
+        Self {
+            windows,
+            since: None,
+        }
+    }
+
     fn is_covered(&mut self, now: &[u32]) -> bool {
         let known = |list: &[u32], other: &[u32]| -> Vec<u32> {
             list.iter().copied().filter(|w| other.contains(w)).collect()
@@ -149,10 +191,10 @@ impl Held {
         }
         let new = now.first().is_some_and(|w| !self.windows.contains(w));
         if !new {
-            self.covered = None;
+            self.since = None;
             return false;
         }
-        self.covered.get_or_insert_with(Instant::now).elapsed() > STAYS
+        self.since.get_or_insert_with(Instant::now).elapsed() > STAYS
     }
 }
 
@@ -182,13 +224,13 @@ impl Pointer for Simulated {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn system() -> Option<Box<dyn Pointer>> {
+fn system() -> Option<Arc<dyn Pointer>> {
     None
 }
 
 #[cfg(target_os = "macos")]
-fn system() -> Option<Box<dyn Pointer>> {
-    Some(Box::new(mac::Mac))
+fn system() -> Option<Arc<dyn Pointer>> {
+    Some(Arc::new(mac::Mac))
 }
 
 #[cfg(target_os = "macos")]
@@ -255,8 +297,12 @@ mod tests {
         assert!(mouse.is_held());
 
         simulate([10.0, -4.0]);
-        assert_eq!(mouse.moved(), [10.0, -4.0]);
-        assert_eq!(mouse.moved(), [0.0; 2], "the pointer is back");
+        let mut sum = [0.0; 2];
+        for _ in 0..100 {
+            let by = mouse.moved();
+            sum = [sum[0] + by[0], sum[1] + by[1]];
+        }
+        assert_eq!(sum, [10.0, -4.0], "the pointer was put back");
         mouse.release();
         simulate([5.0, 5.0]);
         assert_eq!(mouse.moved(), [0.0; 2]);
@@ -267,21 +313,46 @@ mod tests {
         assert!(!none.is_held());
     }
 
+    /// A pointer that takes a second for every movement.
+    struct Slow;
+
+    impl Pointer for Slow {
+        fn place(&self) -> Option<Point> {
+            Some([1.0; 2])
+        }
+        fn put(&self, _: Point) -> bool {
+            thread::sleep(Duration::from_secs(1));
+            true
+        }
+        fn windows(&self) -> Vec<u32> {
+            thread::sleep(Duration::from_secs(1));
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_slow_system_does_not_stop_the_game() {
+        let mut mouse = Capture::new(Some(Arc::new(Slow)));
+        mouse.here = true;
+        mouse.take();
+        let start = Instant::now();
+        for _ in 0..10 {
+            mouse.moved();
+        }
+        mouse.release();
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
     #[test]
     fn notices_another_window_in_front() {
-        let mut held = Held {
-            at: [0.0; 2],
-            windows: vec![1, 2, 3],
-            looked: Instant::now(),
-            covered: None,
-        };
-        assert!(!held.is_covered(&[1, 2, 3]));
-        assert!(!held.is_covered(&[1, 3]), "a window behind was closed");
-        assert!(!held.is_covered(&[9, 1, 2, 3]), "maybe a notification");
-        held.covered = Instant::now().checked_sub(STAYS * 2);
-        assert!(held.is_covered(&[9, 1, 2, 3]));
-        assert!(!held.is_covered(&[1, 2, 3, 9]));
-        assert!(held.covered.is_none());
-        assert!(held.is_covered(&[2, 1, 3]));
+        let mut cover = Cover::new(vec![1, 2, 3]);
+        assert!(!cover.is_covered(&[1, 2, 3]));
+        assert!(!cover.is_covered(&[1, 3]), "a window behind was closed");
+        assert!(!cover.is_covered(&[9, 1, 2, 3]), "maybe a notification");
+        cover.since = Instant::now().checked_sub(STAYS * 2);
+        assert!(cover.is_covered(&[9, 1, 2, 3]));
+        assert!(!cover.is_covered(&[1, 2, 3, 9]));
+        assert!(cover.since.is_none());
+        assert!(cover.is_covered(&[2, 1, 3]));
     }
 }

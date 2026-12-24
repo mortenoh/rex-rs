@@ -106,6 +106,9 @@ struct Looks {
     told: Option<bool>,
 }
 
+/// The most messages to handle before the blocks get their turn.
+const AT_ONCE: usize = 100;
+
 /// Runs until the server asks the plugin to stop or disconnects.
 pub fn serve(pipes: &str, host: Host) -> io::Result<()> {
     let open = |fd: Option<&str>, write: bool| {
@@ -158,26 +161,43 @@ pub(crate) fn run(
 impl<W: Write> Server<W> {
     fn run(&mut self, arrivals: &Receiver<Arrived>) -> io::Result<()> {
         loop {
-            let arrived = match self.host.next_wake() {
+            let mut arrived = match self.host.next_wake() {
                 Some(t) => arrivals.recv_timeout(t.saturating_duration_since(Instant::now())),
                 None => arrivals.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
-            match arrived {
-                Ok(Arrived::Line(line)) => {
-                    if !self.line(&line)? {
-                        return Ok(());
+            // A block that is slow to wake must not fall behind with its messages, or Rex
+            // takes it for dead.
+            for left in (0..AT_ONCE).rev() {
+                match arrived {
+                    Ok(Arrived::Gone) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Ok(arrived) => {
+                        if !self.arrived(arrived)? {
+                            return Ok(());
+                        }
                     }
                 }
-                Ok(Arrived::Frame(number, kind, bytes)) => self.frame(number, kind, &bytes)?,
-                Ok(Arrived::Closed(number)) => self.closed(number)?,
-                Ok(Arrived::Written(number, bytes)) => self.written(number, bytes)?,
-                Ok(Arrived::Placed(blocks)) => self.placed(&blocks)?,
-                Ok(Arrived::Gone) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Err(RecvTimeoutError::Timeout) => {}
+                if left == 0 {
+                    break;
+                }
+                arrived = arrivals.recv_timeout(Duration::ZERO);
             }
             let woken = self.host.wake(Instant::now());
             self.tell(woken.into_iter().map(|(_, o)| o).collect())?;
         }
+    }
+
+    /// Returns false when it is time to exit.
+    fn arrived(&mut self, arrived: Arrived) -> io::Result<bool> {
+        match arrived {
+            Arrived::Line(line) => return self.line(&line),
+            Arrived::Frame(number, kind, bytes) => self.frame(number, kind, &bytes)?,
+            Arrived::Closed(number) => self.closed(number)?,
+            Arrived::Written(number, bytes) => self.written(number, bytes)?,
+            Arrived::Placed(blocks) => self.placed(&blocks)?,
+            Arrived::Gone => return Ok(false),
+        }
+        Ok(true)
     }
 
     fn send(&mut self, message: &Value) -> io::Result<()> {
