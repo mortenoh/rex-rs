@@ -1,6 +1,6 @@
 [package]
 name = "rex-widgets"
-description = "A searchable list and a table for Rex terminal blocks (unofficial)"
+description = "Lists, tables, text fields and panels for Rex terminal blocks (unofficial)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

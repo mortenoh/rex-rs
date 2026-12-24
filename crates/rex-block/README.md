@@ -72,6 +72,10 @@ rex block new demo.rust.hello.default
 
 Sound plays on the machine where the server runs.
 
+`rex_block::process` runs other programs: to the end with `run`, in the background, or
+line by line with `follow` while they are still running. It also copies text to the
+clipboard and opens a terminal next to a block.
+
 Set `REX_BLOCK_LOG` to a file name to log every message. The log may include text
 typed into the block.
 

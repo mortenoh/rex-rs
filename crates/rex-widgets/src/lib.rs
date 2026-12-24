@@ -3,13 +3,24 @@
 //! A widget keeps track of its own selection and scroll position. Pass it the key and
 //! mouse events, act on the [`Action`] it returns, and draw it.
 
+mod ansi;
+mod editor;
 mod field;
 mod list;
+pub mod panels;
+mod rows;
+mod runner;
 mod table;
+mod view;
 
+pub use ansi::ansi;
+pub use editor::Editor;
 pub use field::Field;
 pub use list::List;
+pub use rows::Rows;
+pub use runner::{Ended, Runner, typed};
 pub use table::{Cell, Column, Table};
+pub use view::View;
 
 /// The number of rows to move per scroll step.
 const WHEEL: usize = 3;

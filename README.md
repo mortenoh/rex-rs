@@ -9,7 +9,7 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 |---|---|
 | [`rex-block`](crates/rex-block/README.md) | Build custom blocks, and test them without a Rex server |
 | [`rex-draw`](crates/rex-draw/README.md) | Draw shapes, charts and maps as pixels |
-| [`rex-widgets`](crates/rex-widgets/README.md) | A searchable list and a table for keyboard and mouse |
+| [`rex-widgets`](crates/rex-widgets/README.md) | Lists, tables, text fields and panels for keyboard and mouse |
 | [`rex-audio`](crates/rex-audio/README.md) | Play sound and music files from a block |
 | [`rex-gpu`](crates/rex-gpu/README.md) | Run shaders on the GPU and get the pixels |
 | [`rex-game`](crates/rex-game/README.md) | Frame timing, controllers, held keys and sound for games |

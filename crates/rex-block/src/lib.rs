@@ -16,6 +16,7 @@ mod log;
 mod picture;
 mod pipes;
 mod placed;
+pub mod process;
 pub mod screen;
 mod serve;
 mod spec;
