@@ -1076,6 +1076,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-data"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "rex-block",
+ "rex-draw",
+ "rex-widgets",
+ "serde",
+]
+
+[[package]]
 name = "rex-draw"
 version = "0.1.0"
 dependencies = [
@@ -1092,6 +1103,7 @@ dependencies = [
  "gilrs",
  "rex-audio",
  "rex-block",
+ "rex-widgets",
  "serde",
  "zip",
 ]
@@ -1104,6 +1116,13 @@ dependencies = [
  "rex-block",
  "rex-draw",
  "serde",
+]
+
+[[package]]
+name = "rex-widgets"
+version = "0.1.0"
+dependencies = [
+ "rex-block",
 ]
 
 [[package]]

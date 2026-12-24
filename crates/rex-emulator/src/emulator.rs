@@ -1,6 +1,5 @@
 //! The emulator block: the game list and the running game.
 
-use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,7 +12,8 @@ use rex_block::ratatui::style::Stylize;
 use rex_block::ratatui::text::Line;
 use rex_block::ratatui::widgets::Widget;
 use rex_block::serde_json::{self, Value, json};
-use rex_block::{Block, Click, Cx, Error, Event, Key, Method, Mouse, Picture, Plugin, Room, Spec};
+use rex_block::{Block, Cx, Error, Event, Key, Method, Picture, Plugin, Room, Spec};
+use rex_widgets::{Action, List};
 use serde::{Deserialize, Serialize};
 
 use crate::library::{self, Game};
@@ -32,8 +32,6 @@ const KEYS: usize = 16;
 const MOST: u32 = 3600;
 /// The number of header lines above the game list.
 const ABOVE: u16 = 3;
-/// The number of rows to move per scroll step.
-const WHEEL: usize = 3;
 /// How often the list polls for controller input, with and without a controller.
 const PADS: Duration = Duration::from_millis(16);
 const NO_PADS: Duration = Duration::from_millis(100);
@@ -145,8 +143,8 @@ struct Emulator<C: Console> {
     mute: bool,
     state: State,
     games: Vec<Game>,
-    filter: String,
-    selected: usize,
+    /// The names of `games`, in the same order.
+    list: List,
     running: Option<Running<C>>,
     audio: Option<Audio>,
     held: HashMap<u32, Held>,
@@ -165,11 +163,6 @@ struct Emulator<C: Console> {
     pads_seen: u16,
     /// Buttons held when the game started. They are ignored until released.
     pads_old: [u16; 2],
-    /// The first visible game, and the number of visible rows.
-    top: Cell<usize>,
-    rows: Cell<usize>,
-    /// The list entry that was clicked last.
-    clicked: Option<usize>,
     /// Whether the pane has focus.
     focus: bool,
     /// The game was paused because the pane is hidden, not by the user.
@@ -201,22 +194,11 @@ impl<C: Console> Emulator<C> {
                 self.message = games
                     .is_empty()
                     .then(|| format!("no games in {}", self.dir.display()));
+                self.list.set_names(games.iter().map(|g| g.name.clone()));
                 self.games = games;
             }
             Err(e) => self.message = Some(e),
         }
-    }
-
-    /// Names that start with the search text come first.
-    fn found(&self) -> Vec<&Game> {
-        let words = self.filter.to_lowercase();
-        let has = |g: &&Game| {
-            let name = g.name.to_lowercase();
-            words.split_whitespace().all(|w| name.contains(w))
-        };
-        let mut found: Vec<_> = self.games.iter().filter(has).collect();
-        found.sort_by_key(|g| !g.name.to_lowercase().starts_with(&words));
-        found
     }
 
     fn start(&mut self, path: &Path, cx: &mut Cx<'_>) -> Result<(), String> {
@@ -365,21 +347,15 @@ impl<C: Console> Emulator<C> {
             cx.redraw();
             return;
         }
-        let last = self.found().len().saturating_sub(1);
-        let before = self.selected;
         for (on, by) in [
             (pads::UP, -1),
             (pads::DOWN, 1),
             (pads::LEFT | pads::L, -10),
             (pads::RIGHT | pads::R, 10),
         ] {
-            if moves & on != 0 {
-                self.selected = self.selected.saturating_add_signed(by).min(last);
+            if moves & on != 0 && self.list.step(by) == Action::Changed {
+                cx.redraw();
             }
-        }
-        if self.selected != before {
-            self.clicked = None;
-            cx.redraw();
         }
     }
 
@@ -528,40 +504,27 @@ impl<C: Console> Emulator<C> {
         if !key.is_down() {
             return;
         }
-        self.clicked = None;
-        let last = self.found().len().saturating_sub(1);
-        match key.key.as_str() {
-            "arrow_up" => self.selected = self.selected.saturating_sub(1),
-            "arrow_down" => self.selected = (self.selected + 1).min(last),
-            "page_up" => self.selected = self.selected.saturating_sub(10),
-            "page_down" => self.selected = (self.selected + 10).min(last),
-            "home" => self.selected = 0,
-            "end" => self.selected = last,
-            "enter" if key.action == "press" => self.play(cx),
-            "backspace" => {
-                self.filter.pop();
-                self.selected = 0;
-            }
-            "escape" => {
-                self.filter.clear();
-                self.selected = 0;
-                self.look();
-            }
-            _ => {
-                let name = key.name();
-                if name.chars().count() != 1 {
-                    return;
-                }
-                self.filter.push_str(&name);
-                self.selected = 0;
-            }
+        let action = self.list.key(key);
+        if key.key == "escape" {
+            // Also finds games that were added in the meantime.
+            self.look();
+            cx.redraw();
+        }
+        self.after(action, cx);
+    }
+
+    fn after(&mut self, action: Action, cx: &mut Cx<'_>) {
+        match action {
+            Action::None => return,
+            Action::Open => self.play(cx),
+            _ => {}
         }
         cx.redraw();
     }
 
     /// Starts the selected game.
     fn play(&mut self, cx: &mut Cx<'_>) {
-        let path = self.found().get(self.selected).map(|g| g.path.clone());
+        let path = self.list.selected().map(|i| self.games[i].path.clone());
         if let Some(path) = path
             && let Err(e) = self.start(&path, cx)
         {
@@ -569,81 +532,32 @@ impl<C: Console> Emulator<C> {
         }
     }
 
-    /// The first click selects a game and the second one starts it, because a single
-    /// click may only be meant to focus the pane.
-    fn mouse_in_list(&mut self, mouse: Mouse, cx: &mut Cx<'_>) {
-        let (top, rows) = (self.top.get(), self.rows.get());
-        let count = self.found().len();
-        match mouse.what {
-            Click::Left => {
-                let row = usize::from(mouse.row).checked_sub(usize::from(ABOVE));
-                let game = row.filter(|r| *r < rows).map(|r| top + r);
-                let game = game.filter(|g| *g < count);
-                let again = game.is_some() && game == self.clicked;
-                self.clicked = game;
-                if let Some(game) = game {
-                    self.selected = game;
-                }
-                if again {
-                    self.clicked = None;
-                    self.play(cx);
-                }
-            }
-            Click::WheelUp | Click::WheelDown => {
-                let top = match mouse.what {
-                    Click::WheelUp => top.saturating_sub(WHEEL),
-                    _ => (top + WHEEL).min(count.saturating_sub(rows)),
-                };
-                self.top.set(top);
-                let last = (top + rows).min(count).max(1) - 1;
-                self.selected = self.selected.clamp(top.min(last), last);
-                self.clicked = None;
-            }
-            _ => return,
-        }
-        cx.redraw();
-    }
-
     fn draw_list(&self, buffer: &mut Buffer) {
         let area = buffer.area;
         let row = |y: u16| Rect::new(0, y, area.width, 1).intersection(area);
-        let found = self.found();
         let mut head = format!(
             " {}  {} of {} games",
             C::INFO.name,
-            found.len(),
-            self.games.len()
+            self.list.found().len(),
+            self.list.len()
         );
         for name in self.pads.iter().flat_map(Pads::names) {
             head.push_str(&format!("   {name}"));
         }
         Line::from(head).bold().render(row(0), buffer);
-        let search = match (self.focus, self.filter.is_empty()) {
+        let search = match (self.focus, self.list.search().is_empty()) {
             (false, _) => Line::from(" Search: click here, then type".to_owned()).yellow(),
             (true, true) => {
                 Line::from(" Search: _ type part of a name, such as mario".to_owned()).cyan()
             }
-            (true, false) => Line::from(format!(" Search: {}_", self.filter))
+            (true, false) => Line::from(format!(" Search: {}_", self.list.search()))
                 .cyan()
                 .bold(),
         };
         search.render(row(1), buffer);
-        let rows = usize::from(area.height.saturating_sub(5));
-        // Scroll only as far as needed, so rows stay in place under the mouse.
-        let from =
-            (self.top.get().min(self.selected)).max((self.selected + 1).saturating_sub(rows));
-        let from = from.min(found.len().saturating_sub(rows));
-        self.top.set(from);
-        self.rows.set(rows);
-        for (i, game) in found.iter().enumerate().skip(from).take(rows) {
-            let line = Line::from(format!(" {} ", game.name));
-            let line = if i == self.selected {
-                line.reversed()
-            } else {
-                line
-            };
-            line.render(row(ABOVE + (i - from) as u16), buffer);
-        }
+        let rows = area.height.saturating_sub(5);
+        let games = Rect::new(0, ABOVE, area.width, rows).intersection(area);
+        self.list.draw(buffer, games);
         let foot = area.height.saturating_sub(1);
         if let Some(m) = &self.message {
             Line::from(format!(" {m}")).red().render(row(foot), buffer);
@@ -782,8 +696,7 @@ impl<C: Console> Block for Emulator<C> {
             mute: options.mute,
             state,
             games: Vec::new(),
-            filter: String::new(),
-            selected: 0,
+            list: List::default(),
             running: None,
             audio: None,
             held: HashMap::new(),
@@ -796,9 +709,6 @@ impl<C: Console> Block for Emulator<C> {
             pads_looks: 0,
             pads_seen: 0,
             pads_old: [0; 2],
-            top: Cell::new(0),
-            rows: Cell::new(1),
-            clicked: None,
             focus: false,
             hidden: false,
             unseen: false,
@@ -811,7 +721,7 @@ impl<C: Console> Block for Emulator<C> {
             .iter()
             .position(|g| Some(&g.path) == last.as_ref())
         {
-            emulator.selected = i;
+            emulator.list.select(i);
         }
         Ok(emulator)
     }
@@ -824,10 +734,9 @@ impl<C: Console> Block for Emulator<C> {
         match method {
             "play" => {
                 let Play { name } = serde_json::from_value(args).map_err(Error::bad_request)?;
-                self.filter = name;
-                let best = self.found().into_iter().min_by_key(|g| g.name.len());
+                let found = self.list.matches(&name).into_iter().map(|i| &self.games[i]);
+                let best = found.min_by_key(|g| g.name.len());
                 let best = best.map(|g| (g.name.clone(), g.path.clone()));
-                self.filter.clear();
                 let (name, path) =
                     best.ok_or_else(|| Error::not_found("no matching game found"))?;
                 self.start(&path, cx).map_err(Error::bad_request)?;
@@ -898,7 +807,14 @@ impl<C: Console> Block for Emulator<C> {
             self.begin_pads(cx);
         }
         match event {
-            Event::Mouse(mouse) if self.running.is_none() => self.mouse_in_list(mouse, cx),
+            Event::Mouse(mouse) if self.running.is_none() => {
+                let action = self.list.mouse(mouse);
+                self.after(action, cx);
+            }
+            Event::Paste(text) if self.running.is_none() => {
+                self.list.paste(&text);
+                cx.redraw();
+            }
             Event::Shown(shown) => self.shown(shown, cx),
             Event::Key(key) if self.running.is_some() => self.in_game(&key, cx),
             Event::Key(key) => self.in_list(&key, cx),

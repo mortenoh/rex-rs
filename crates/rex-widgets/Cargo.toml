@@ -1,0 +1,15 @@
+[package]
+name = "rex-widgets"
+description = "A searchable list and a table for Rex terminal blocks (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+rex-block = { path = "../rex-block", version = "0.1.0" }
+
+[lints]
+workspace = true

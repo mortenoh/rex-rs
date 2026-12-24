@@ -9,9 +9,11 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 |---|---|
 | [`rex-block`](crates/rex-block/README.md) | Build custom blocks, and test them without a Rex server |
 | [`rex-draw`](crates/rex-draw/README.md) | Draw shapes and charts as pixels |
+| [`rex-widgets`](crates/rex-widgets/README.md) | A searchable list and a table for keyboard and mouse |
 | [`rex-audio`](crates/rex-audio/README.md) | Play sound from a block |
 | [`rex-emulator`](crates/rex-emulator/README.md) | Shared code for running console emulators as Rex blocks |
 | [`rex-plot`](crates/rex-plot/README.md) | A chart block that scripts and agents can send data to |
+| [`rex-data`](crates/rex-data/README.md) | A block that shows Parquet, CSV, JSON and DuckDB files as tables and charts |
 
 Run the tests with `cargo test --workspace`. On Linux, install the ALSA and udev
 development packages first (`libasound2-dev` and `libudev-dev` on Debian).

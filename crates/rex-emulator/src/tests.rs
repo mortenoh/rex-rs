@@ -137,6 +137,11 @@ fn a_game_is_found_and_played_with_the_keyboard() {
         pane.key(key);
     }
     pane.wait_for("1 of 5 games");
+    // Escape clears the search.
+    pane.key("escape");
+    pane.wait_for("5 of 5 games");
+    pane.key("d");
+    pane.wait_for("1 of 5 games");
     pane.key("enter");
     plays(&pane, "Dog");
     pane.hold("x");

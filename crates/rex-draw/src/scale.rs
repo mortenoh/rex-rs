@@ -1,7 +1,8 @@
 //! Axis scales with round tick values, and the formatting of numbers and times.
 
+use jiff::civil::{Date, Time, date};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Unit};
+use jiff::{Timestamp, ToSpan, Unit};
 
 /// A vertical scale whose ticks are always in the middle of a row, so that labels in
 /// the terminal line up with grid lines drawn as pixels.
@@ -109,7 +110,7 @@ fn multiples(min: f64, max: f64, step: f64, offset: f64) -> Vec<f64> {
 const MINUTE: f64 = 60.0;
 const HOUR: f64 = 3600.0;
 const DAY: f64 = 86400.0;
-const TIME_STEPS: [f64; 19] = [
+const TIME_STEPS: [f64; 14] = [
     1.0,
     2.0,
     5.0,
@@ -124,24 +125,66 @@ const TIME_STEPS: [f64; 19] = [
     2.0 * HOUR,
     6.0 * HOUR,
     12.0 * HOUR,
-    DAY,
-    2.0 * DAY,
-    7.0 * DAY,
-    30.0 * DAY,
-    365.0 * DAY,
 ];
+const MONTH: f64 = 30.0 * DAY;
+const YEAR: f64 = 365.0 * DAY;
 
-/// Like [`ticks`], for Unix timestamps in seconds. Ticks are at full minutes, hours or
-/// days in the local time zone.
+/// Like [`ticks`], for Unix timestamps in seconds. Ticks are at full minutes, hours,
+/// days, months or years in the local time zone. The distance is approximate for months
+/// and years.
 pub fn time_ticks(min: f64, max: f64, count: usize) -> (Vec<f64>, f64) {
     let about = (max - min) / count.max(1) as f64;
     if about < 1.0 {
         return ticks(min, max, count);
     }
-    let step = TIME_STEPS.iter().copied().find(|s| *s >= about);
-    let step = step.unwrap_or_else(|| ticks(min, max, count).1);
+    let Some(step) = TIME_STEPS.iter().copied().find(|s| *s >= about) else {
+        return calendar_ticks(min, max, about);
+    };
     let offset = timestamp(min).map_or(0, |t| TimeZone::system().to_offset(t).seconds());
     (multiples(min, max, step, f64::from(offset)), step)
+}
+
+/// Ticks at midnight. Days, months and years differ in length, so these are counted in
+/// the calendar and not in seconds.
+fn calendar_ticks(min: f64, max: f64, about: f64) -> (Vec<f64>, f64) {
+    let zone = TimeZone::system();
+    let Some(first) = timestamp(min) else {
+        return (Vec::new(), about);
+    };
+    let first = zone.to_datetime(first).date();
+    let find = |steps: &[i32], unit: f64| {
+        let step = steps.iter().find(|s| f64::from(**s) * unit >= about);
+        step.map(|s| (*s, unit))
+    };
+    let years = || {
+        let step = round_steps(about / YEAR).find(|s| *s >= (about / YEAR).max(1.0));
+        (step.unwrap_or(1.0).min(10_000.0) as i32, YEAR)
+    };
+    let (step, unit) = find(&[1, 2, 7], DAY)
+        .or(find(&[1, 3, 6], MONTH))
+        .unwrap_or_else(years);
+
+    // Every date is a number of units from a fixed start.
+    let start = date(1970, 1, 1);
+    let months = (i32::from(first.year()) - 1970) * 12 + i32::from(first.month()) - 1;
+    let number = match unit {
+        DAY => start.until(first).map_or(0, |s| s.get_days()),
+        MONTH => months,
+        _ => i32::from(first.year()),
+    };
+    let place = |number: i32| {
+        let day = match unit {
+            DAY => start.checked_add(number.days()).ok()?,
+            MONTH => start.checked_add(number.months()).ok()?,
+            _ => Date::new(number.try_into().ok()?, 1, 1).ok()?,
+        };
+        let at = zone.to_zoned_datetime(day.to_datetime(Time::midnight()));
+        Some(at.ok()?.timestamp().as_second() as f64)
+    };
+    let first = number.div_euclid(step) * step;
+    let all = (0..1000).map_while(|i| place(first + i * step));
+    let all = all.take_while(|t| *t <= max).filter(|t| *t >= min);
+    (all.collect(), f64::from(step) * unit)
 }
 
 fn timestamp(seconds: f64) -> Option<Timestamp> {
@@ -158,13 +201,20 @@ pub fn time(seconds: f64, step: f64) -> String {
         s if s < 1.0 => "%H:%M:%S%.3f",
         s if s < MINUTE => "%H:%M:%S",
         s if s < DAY => "%H:%M",
-        s if s < 300.0 * DAY => "%-d %b",
+        s if s < MONTH => "%-d %b",
+        s if s < YEAR => "%b %Y",
         _ => "%Y",
     };
     t.strftime(format).to_string()
 }
 
-/// Formats a Unix timestamp with its date.
+/// Formats only the date of a Unix timestamp.
+pub fn full_date(seconds: f64) -> String {
+    let t = timestamp(seconds).map(|t| TimeZone::system().to_datetime(t));
+    t.map_or(String::new(), |t| t.date().to_string())
+}
+
+/// Formats a Unix timestamp with its date and time.
 pub fn full_time(seconds: f64) -> String {
     timestamp(seconds)
         .and_then(|t| t.round(Unit::Second).ok())
@@ -256,6 +306,41 @@ mod tests {
         }
         let s = Rows::new(0.0, 100.0, 21);
         assert_eq!((s.low, s.step), (0.0, 20.0));
+    }
+
+    #[test]
+    fn long_times_follow_the_calendar() {
+        let at = |year: i16, month: i8, day: i8| {
+            let day = date(year, month, day).to_datetime(Time::midnight());
+            let at = TimeZone::system().to_zoned_datetime(day).unwrap();
+            at.timestamp().as_second() as f64
+        };
+        let labels = |from: f64, to: f64, count| {
+            let (all, step) = time_ticks(from, to, count);
+            all.iter().map(|t| time(*t, step)).collect::<Vec<_>>()
+        };
+        let (from, to) = (at(2020, 1, 1), at(2025, 6, 22));
+        let (all, _) = time_ticks(from, to, 8);
+        assert_eq!(all[0], from);
+        assert_eq!(all[5], at(2025, 1, 1));
+        assert_eq!(
+            labels(from, to, 8).join(" "),
+            "2020 2021 2022 2023 2024 2025"
+        );
+        assert_eq!(
+            labels(at(2024, 1, 15), at(2025, 1, 2), 5).join(", "),
+            "Apr 2024, Jul 2024, Oct 2024, Jan 2025"
+        );
+        // Clocks change on one of these days in many countries.
+        assert_eq!(
+            labels(at(2026, 3, 27), at(2026, 3, 31), 6).join(", "),
+            "27 Mar, 28 Mar, 29 Mar, 30 Mar, 31 Mar"
+        );
+        assert_eq!(
+            labels(at(1000, 1, 1), at(2000, 1, 1), 5).join(" "),
+            "1000 1500 2000"
+        );
+        assert_eq!(full_date(from), "2020-01-01");
     }
 
     #[test]

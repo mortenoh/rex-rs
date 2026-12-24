@@ -6,6 +6,7 @@ Shapes and charts for [Rex](https://www.superlogical.com/rex) blocks.
   `Picture` for `Block::picture`.
 - `Chart` draws line, area, scatter and bar charts with number, time or category axes.
   It also handles zooming and a cursor that shows the values at a position.
+- `Ranking` draws horizontal bars, one per row, with room for long names.
 - `scale` calculates round tick values and formats numbers and times.
 
 Only the marks and grid lines are pixels. Titles, labels and values are normal terminal
