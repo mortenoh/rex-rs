@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-/// What a caller gets when a call fails.
+/// The error returned to the caller when a call fails.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Error {
     pub code: &'static str,

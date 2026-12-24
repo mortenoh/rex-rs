@@ -1,6 +1,6 @@
 [package]
 name = "rex-block"
-description = "Write block types for the Rex terminal server in Rust (unofficial)"
+description = "Build custom blocks for the Rex terminal (unofficial)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,20 +1,23 @@
 # rex-emulator
 
-What emulators that are [Rex](https://www.superlogical.com/rex) blocks have in
-common. An emulator implements the trait `Console`: load a game, run one frame with
-these buttons held, give a picture and stereo sound. `rex_emulator::serve` does the
-rest:
+Shared code for running console emulators as
+[Rex](https://www.superlogical.com/rex) blocks. An emulator implements the
+`Console` trait: load a game, run one frame with the given buttons held, and return
+the picture and stereo sound. `rex_emulator::serve` provides everything else:
 
-- a list of the games in a folder and below it, with search, also out of zip files
-- the picture in pixels, half blocks or letters
-- sound, in step with the picture, on the device of your choice
-- keys, pause, reset, volume
-- the memory that a cartridge keeps with a battery, in `~/.local/share/NAME/saves`,
-  or in a folder below the one named by `REX_EMULATOR_SAVES`
-- the methods `play`, `press` and `status`, for scripts and tests
+- a searchable list of the games in a folder and its subfolders, including zipped
+  games
+- video as real pixels, half blocks or text characters
+- sound that stays in sync with the video, on the output device you choose
+- keyboard, mouse and game controller input
+- pause, reset and volume
+- battery saves, stored in `~/.local/share/NAME/saves` or in a folder under
+  `REX_EMULATOR_SAVES`
+- methods such as `play`, `press` and `status` for scripts and tests
 
-An emulator that can also be copied while it runs may implement `learn::Learner`. The
-program `learn::run` then plays all games of a folder by itself, looking for pictures
-that it has not seen, and saves the buttons of the best run of each.
+An emulator whose state can be cloned can also implement `learn::Learner`.
+`learn::run` then plays every game in a folder on its own, searches for screens it
+has not seen before, and saves the inputs of the best run for each game.
 
-It knows no console and has no games.
+The crate contains no emulator and no games. See
+[`testing`](../rex-block/src/testing.rs) in `rex-block` for how to test one.

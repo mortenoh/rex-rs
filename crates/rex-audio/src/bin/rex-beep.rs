@@ -1,6 +1,5 @@
-//! Finds out where sound comes out: every sound device of the machine has a
-//! number, and its key plays a tone there. The sound goes the same way as that
-//! of the emulators.
+//! Helps to find out where sound is played. Every output device has a number, and
+//! pressing its key plays a test tone there, using the same code as the emulators.
 
 use std::io;
 use std::time::Duration;
@@ -39,10 +38,10 @@ struct Beep {
     state: State,
     devices: Vec<String>,
     playing: Option<Audio>,
-    /// Devices whose turn is still to come.
+    /// Devices that have not played yet.
     queue: Vec<String>,
     level: f32,
-    /// The loudest value that the last device took.
+    /// The peak level sent to the previous device.
     loudest: f32,
     said: String,
 }

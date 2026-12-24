@@ -1,6 +1,6 @@
 [package]
 name = "rex-audio"
-description = "Sound for Rex blocks: a stream of samples to a device (unofficial)"
+description = "Sound output for Rex terminal blocks (unofficial)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

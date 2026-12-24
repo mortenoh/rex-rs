@@ -1,10 +1,9 @@
-//! What ran in the panes of the session, and for how long.
+//! Lists the programs that ran in the session's panes, and for how long.
 //!
-//! A block hears the events of the other blocks in its session. A terminal
-//! says `process_changed` when another program comes to the front, so this
-//! list needs no polling and no shell setup. It knows only what happened
-//! while it was there, and only what stayed in front long enough for Rex to
-//! see it.
+//! Blocks receive events from other blocks in the same session. A terminal emits
+//! `process_changed` when its foreground program changes, so this list needs no
+//! polling or shell setup. It only covers programs that ran while the block was
+//! open, and only if they stayed in the foreground long enough for Rex to notice.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -39,9 +38,9 @@ fn keep() -> usize {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
-    /// By block ID.
+    /// Keyed by block ID.
     running: BTreeMap<String, Run>,
-    /// The newest last.
+    /// Newest last.
     done: Vec<Run>,
 }
 
@@ -62,7 +61,7 @@ impl Run {
 }
 
 impl State {
-    /// `front` is the program that is in front now, if it is not a shell.
+    /// `front` is the current foreground program, unless it is a shell.
     fn change(&mut self, block: &str, front: Option<(&str, &str)>, now: Timestamp, keep: usize) {
         if let (Some(run), Some((program, _))) = (self.running.get(block), front)
             && run.program == program

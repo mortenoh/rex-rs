@@ -1,9 +1,9 @@
 //! The library's own copy of each block's state.
 //!
-//! Rex 1.0.1 asks for a snapshot when the session's layout changes and when the
-//! server stops, not when a block changes. And after `--block-plugin-reload` it
-//! makes the blocks anew, without their snapshots. So the state is also written
-//! here after every change.
+//! Rex 1.0.1 requests a snapshot when the session layout changes and when the
+//! server stops, but not when a block changes. After `--block-plugin-reload` it
+//! recreates blocks without their snapshots. The library therefore also saves the
+//! state here after every change.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
@@ -27,7 +27,7 @@ impl Store {
         Self { dir: None }
     }
 
-    /// `REX_BLOCK_STATE_DIR`, else `rex-block` in the user's state folder.
+    /// `REX_BLOCK_STATE_DIR`, or `rex-block` in the user's state directory.
     pub fn from_env() -> Self {
         let set = |name| {
             env::var_os(name)
@@ -52,7 +52,7 @@ impl Store {
         }
     }
 
-    /// Keeps a state that the program can no longer read, next to the new one.
+    /// Keeps state that the program can no longer read, next to the new state.
     pub fn set_aside(&self, creator: &str, block: &str, state: &Value) {
         if let Some(path) = self.path(creator, block)
             && let Err(e) = write(&path.with_extension("old"), state)
@@ -80,7 +80,7 @@ pub fn read(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-/// Leaves the old file as it was if the write fails half way.
+/// Leaves the old file intact if writing fails.
 pub fn write(path: &Path, state: &Value) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;

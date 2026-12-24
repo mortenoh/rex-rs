@@ -1,12 +1,11 @@
-//! Writes down what a game shows and how loud it is, to lay it beside the same
-//! game in another emulator:
+//! Records the video and loudness of a game, for comparison with another emulator:
 //!
 //! `rex-snes film GAME OUT FRAMES PLAN [FRAME,FRAME]`
 //!
-//! A line of PLAN has the first frame, the one after the last, and the buttons,
-//! as the sum of the bits that libretro gives them. OUT.thumbs gets a picture
-//! of 32 by 28 pixels for each frame, OUT.loud its loudness as an f32, and
-//! OUT-FRAME.ppm the whole picture of the frames that are asked for.
+//! Each line of PLAN contains the first frame, the frame after the last one, and the
+//! buttons as a libretro bit mask. OUT.thumbs receives a 32 by 28 pixel thumbnail for
+//! each frame, OUT.loud the loudness as an f32, and OUT-FRAME.ppm a full screenshot of
+//! each requested frame.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -16,13 +15,13 @@ use crate::{Console, Screen, library};
 
 const ACROSS: usize = 32;
 const DOWN: usize = 28;
-/// In the order of libretro's bits.
+/// In libretro's bit order.
 const NAMES: [&str; 12] = [
     "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r",
 ];
 
-/// Each pixel is the mean of a field of the screen. Others show only the middle
-/// of the tallest pictures of the SNES.
+/// Each thumbnail pixel is the average of an area of the screen. Tall SNES frames are
+/// cropped to the middle, as other emulators do.
 fn small(screen: &Screen) -> Vec<u8> {
     let (w, mut h) = (screen.width, screen.height);
     let mut pixels = screen.rgb.as_chunks::<3>().0;
@@ -103,7 +102,7 @@ fn film<C: Console>(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The program. Its exit code says if it worked.
+/// The command line program. Returns the exit code.
 pub fn run<C: Console>(args: &[String]) -> std::io::Result<()> {
     film::<C>(args).map_err(std::io::Error::other)
 }

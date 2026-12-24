@@ -1,9 +1,12 @@
 # rex-audio
 
-Sound for [Rex](https://www.superlogical.com/rex) blocks: open a device of the
-machine by its name, or the one that the system chose, and push stereo samples to
-it. `waiting` tells how many are not yet played, to keep in step with a picture.
+Sound output for [Rex](https://www.superlogical.com/rex) blocks. Open the default
+output device, or another one by name, and push stereo samples to it. `waiting`
+returns the number of samples still queued, which helps to keep sound and video in
+sync.
 
-The sound plays on the machine where the block runs, not where you sit.
+Sound plays on the machine that runs the block, which may not be the one you are
+sitting at.
 
-`rex-beep` is a block that plays a tone on each device, to find the one you hear.
+The crate also includes `rex-beep`, a block that plays a test tone on each output
+device so you can find the one you hear.

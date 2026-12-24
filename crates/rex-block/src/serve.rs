@@ -1,5 +1,5 @@
-//! The start of Server 1.0: says where it listens, then answers over WebSocket.
-//! `pipes.rs` has the start of 1.1.
+//! Startup and connection handling for Rex 1.0: announces the address and serves
+//! requests over WebSocket. See `pipes.rs` for Rex 1.1.
 
 use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Write};
@@ -21,15 +21,15 @@ use tungstenite::{Message, WebSocket, accept_hdr_with_config};
 use crate::wire::{Incoming, MAX_MESSAGE_BYTES, Outgoing, PROTOCOL};
 use crate::{Block, Host, Store, log, pipes};
 
-/// Holds the number of the file descriptor that wants the address.
+/// Environment variable with the file descriptor on which to announce the address.
 pub const INFO_FD: &str = "REX_BLOCKSERVER_INFO_FD";
 
-/// The server hangs up when it stops. On a reload it briefly has two
+/// The server disconnects when it stops. During a reload it briefly has two
 /// connections and drops one.
 const ALONE: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(2);
 
-/// A program with one or more block types.
+/// A plugin that provides one or more block types.
 #[derive(Clone, Default)]
 pub struct Plugin {
     add: Vec<Add>,
@@ -55,7 +55,7 @@ impl Plugin {
         Ok(host)
     }
 
-    /// Runs until the server goes away or stops the program.
+    /// Runs until the server disconnects or stops the program.
     pub fn serve(self) -> io::Result<()> {
         let host = self.host(Store::from_env()).map_err(|e| {
             log::line(&e);
@@ -88,7 +88,7 @@ impl Plugin {
 
 const NOT_STARTED_BY_A_SERVER: &str = "this is a block plugin: name it in rex.plugin in init.lua (Server 1.1), or start the server with --block-dir (1.0)";
 
-/// A socket in a folder that only this user can open, removed at the end.
+/// A socket in a directory that only this user can access. Removed on drop.
 struct Socket {
     listener: UnixListener,
     path: PathBuf,
@@ -98,7 +98,7 @@ struct Socket {
 impl Socket {
     fn bind() -> io::Result<Self> {
         let name = format!("rexblock-{}", process::id());
-        // A socket path has room for about 100 bytes.
+        // Socket paths are limited to about 100 bytes.
         let base = Some(env::temp_dir())
             .filter(|d| d.as_os_str().len() + name.len() < 90)
             .unwrap_or_else(|| "/tmp".into());
@@ -136,11 +136,11 @@ fn announce(fd: u32, path: &Path) -> io::Result<()> {
 struct Link {
     number: usize,
     socket: WebSocket<UnixStream>,
-    /// Bytes are waiting because the server did not read fast enough.
+    /// Data is queued because the server is not reading fast enough.
     behind: bool,
 }
 
-/// A stream that has something to read once the program should end.
+/// A stream that becomes readable when the program should exit.
 fn on_signal() -> io::Result<UnixStream> {
     let (stop, write) = UnixStream::pair()?;
     for signal in [SIGINT, SIGTERM, SIGHUP] {
@@ -203,7 +203,7 @@ fn run(listener: &UnixListener, stop: &UnixStream, host: &mut Host) -> io::Resul
     }
 }
 
-/// Sleeps until there is something to do. False means that it is time to end.
+/// Waits until there is work to do. Returns false when it is time to exit.
 fn wait(
     listener: &UnixListener,
     stop: &UnixStream,
@@ -234,7 +234,7 @@ fn wait(
 
 fn shake_hands(stream: UnixStream) -> Result<WebSocket<UnixStream>, String> {
     let text = |e: io::Error| e.to_string();
-    // Only for the few bytes of the handshake; the server is on this machine.
+    // Applies only to the short handshake with the local server.
     stream.set_nonblocking(false).map_err(text)?;
     stream.set_read_timeout(Some(HANDSHAKE)).map_err(text)?;
     let config = WebSocketConfig::default()
@@ -269,7 +269,7 @@ fn check(request: &Request, mut response: Response) -> Result<Response, ErrorRes
 }
 
 impl Link {
-    /// Answers everything that has arrived.
+    /// Handles every message that has arrived.
     fn answer(&mut self, host: &mut Host) -> Result<(), tungstenite::Error> {
         if self.behind {
             self.flush()?;

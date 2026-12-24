@@ -1,10 +1,10 @@
-//! A picture in real pixels, sent with the Kitty graphics protocol.
+//! Pixel graphics, sent with the Kitty graphics protocol.
 
 use std::fmt::Write;
 
 use ratatui::layout::Rect;
 
-/// How much room a block has.
+/// The space available to a block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     pub columns: u16,
@@ -14,18 +14,19 @@ pub struct Room {
     pub cell_height: u16,
 }
 
-/// Lies behind the text, and shows where cells have no background color.
+/// An image drawn behind the text. It is visible wherever a cell has no
+/// background color.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
-    /// The cells that it fills. A picture of another size is scaled.
+    /// The area to cover, in cells. The image is scaled to fit.
     pub area: Rect,
     pub width: u32,
     pub height: u32,
-    /// Three bytes for each pixel, row by row.
+    /// RGB data, three bytes per pixel, row by row.
     pub rgb: Vec<u8>,
 }
 
-/// The protocol's limit for one piece.
+/// The protocol's maximum chunk size.
 const PIECE: usize = 4096;
 pub const REMOVE: &str = "\x1b_Ga=d,d=I,i=1,q=2\x1b\\";
 
@@ -40,7 +41,7 @@ impl Picture {
         }
     }
 
-    /// Outside the picture this does nothing.
+    /// Pixels outside the image are ignored.
     pub fn set(&mut self, x: u32, y: u32, color: [u8; 3]) {
         if x < self.width && y < self.height {
             let at = (y as usize * self.width as usize + x as usize) * 3;
@@ -48,7 +49,7 @@ impl Picture {
         }
     }
 
-    /// Nothing for a picture that a terminal would refuse.
+    /// Returns `None` for an image that a terminal would reject.
     pub(crate) fn escape(&self, ask_for_answer: bool) -> Option<String> {
         let bytes = self.width as usize * self.height as usize * 3;
         if bytes == 0 || self.rgb.len() != bytes || self.area.is_empty() {
@@ -99,7 +100,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Reads the form of base64 that is used in addresses, without padding.
+/// Decodes unpadded URL-safe base64.
 pub(crate) fn from_base64url(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let (mut n, mut bits) = (0u32, 0);

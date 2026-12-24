@@ -1,4 +1,4 @@
-//! Blocks as a person uses them, on the stand-in for Rex.
+//! Uses blocks the way a person does, on a simulated Rex server.
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use rex_block::serde_json::{Value, json};
 use rex_block::testing::Rex;
 use rex_block::{Block, Cx, Error, Event, Method, Picture, Plugin, Room, Spec};
 
-/// Writes down what happens to it.
+/// Records everything that happens to it.
 #[derive(Default)]
 struct Diary {
     lines: Vec<String>,
@@ -135,10 +135,12 @@ fn a_block_hears_when_its_pane_is_closed_and_opened_again() {
     pane.wait_for("shown false");
     pane.undo_close();
     pane.wait(|_| shown(3));
-    // Two apps look, and one goes: that is no news.
+    // A second client makes no difference to the block.
     pane.view();
-    pane.wait_for("shown false");
+    let before = pane.events().len();
     pane.hide();
+    // Showing it again too early would go unnoticed.
+    pane.wait(|p| p.events().len() > before);
     pane.view();
     pane.wait(|_| shown(5));
     assert!(pane.text().lines().nth(5).unwrap().contains("true"));

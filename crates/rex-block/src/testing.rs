@@ -1,6 +1,6 @@
-//! A stand-in for Rex, to test a block the way a person uses it: with keys, a
-//! mouse, a screen, and a pane that is closed. It speaks the protocol of Server
-//! 1.1 to the same code that a real server speaks to.
+//! Simulates a Rex server, so tests can use a block the way a person does: with
+//! keys, a mouse, a screen, and panes that open and close. It speaks the Rex 1.1
+//! protocol to the same code that handles a real server.
 //!
 //! ```
 //! # use rex_block::ratatui::{buffer::Buffer, style::Style};
@@ -28,7 +28,8 @@
 //! pane.wait_for("arrow_up");
 //! ```
 //!
-//! What it cannot tell: how the app draws, and what another version of Rex does.
+//! The simulation does not cover how the Rex app renders a block, or how other
+//! versions of Rex behave.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -50,10 +51,10 @@ use crate::picture::from_base64url;
 use crate::pipes::{self, Arrived, RESIZED, TYPED};
 use crate::{Picture, Plugin, Room, Store};
 
-/// How long to wait for anything before the test fails.
+/// How long to wait before a test fails.
 const PATIENCE: Duration = Duration::from_secs(10);
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
-/// Any 16 bytes.
+/// An arbitrary 16-byte token.
 const TOKEN: &str = "HKcSErUgcGYEYR-2clahxw";
 const ROOM: Room = Room {
     columns: 80,
@@ -62,12 +63,12 @@ const ROOM: Room = Room {
     cell_height: 16,
 };
 
-/// A server with one plugin.
+/// A simulated server running one plugin.
 pub struct Rex {
     all: Arc<All>,
 }
 
-/// A block, and what is on its screen.
+/// An open block and the contents of its screen.
 pub struct Pane {
     all: Arc<All>,
     id: String,
@@ -83,7 +84,7 @@ struct All {
     count: AtomicU64,
 }
 
-/// The connection to the plugin, which runs in a thread.
+/// The connection to the plugin, which runs in its own thread.
 struct Link {
     to: UnixStream,
     arrive: Sender<Arrived>,
@@ -94,7 +95,7 @@ struct Link {
 struct Known {
     replies: HashMap<u64, Value>,
     blocks: HashMap<String, About>,
-    /// The blocks in a window.
+    /// The blocks that are currently in a window.
     placed: HashSet<String>,
 }
 
@@ -115,7 +116,7 @@ impl Rex {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("rext-{}-{number}", process::id());
-        // The path of a socket has room for about 100 bytes.
+        // Socket paths are limited to about 100 bytes.
         let base = Some(env::temp_dir()).filter(|d| d.as_os_str().len() < 70);
         let dir = base.unwrap_or_else(|| "/tmp".into()).join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -132,17 +133,17 @@ impl Rex {
         Self { all }
     }
 
-    /// A block in a window, on a screen of 80 by 24 cells.
+    /// Opens a block in a window with a screen of 80 by 24 cells.
     ///
     /// # Panics
-    /// If the block cannot be made; [`Rex::create`] gives the error.
+    /// If the block cannot be created. Use [`Rex::create`] to get the error instead.
     pub fn open(&self, creator: &str, options: Value) -> Pane {
         let pane = self.create(creator, options).unwrap();
         pane.view();
         pane
     }
 
-    /// A block that nobody looks at.
+    /// Creates a block without showing it.
     pub fn create(&self, creator: &str, options: Value) -> Result<Pane, String> {
         let number = self.all.count.fetch_add(1, Ordering::Relaxed);
         let id = format!("block:{number}");
@@ -162,8 +163,8 @@ impl Rex {
         })
     }
 
-    /// Ends the plugin and starts it again, as after a change of the program.
-    /// The blocks come back, and so do the panes that were seen.
+    /// Restarts the plugin, as Rex does after a new build. Existing blocks are
+    /// restored and visible panes are reattached.
     pub fn restart(&self) {
         self.all.disconnect();
         self.all.connect();
@@ -257,7 +258,7 @@ impl All {
         writeln!(link.as_mut().expect("a plugin").to, "{m}").unwrap();
     }
 
-    /// Sends a request, and says which number it has.
+    /// Sends a request and returns its ID.
     fn request(&self, kind: &str, mut m: Value) -> u64 {
         let id = self.count.fetch_add(1, Ordering::Relaxed);
         m["type"] = kind.into();
@@ -285,7 +286,7 @@ impl All {
         self.reply(id)
     }
 
-    /// False when it did not happen in time.
+    /// Returns false on timeout.
     fn wait(&self, mut is: impl FnMut(&mut Known) -> bool) -> bool {
         let end = Instant::now() + PATIENCE;
         let mut known = self.known();
@@ -341,7 +342,7 @@ impl All {
                 all.news.notify_all();
             }
         });
-        // Nobody types before there is something to see.
+        // Wait for the first drawing, as a user would.
         let drawn = self.wait(|_| shows.lock().unwrap().drawings > 0);
         assert!(drawn, "{id} draws nothing");
         let mut known = self.known();
@@ -363,25 +364,25 @@ impl Pane {
         &self.id
     }
 
-    /// Calls a method, as `rex` and agents do.
+    /// Calls a method, as the `rex` command and agents do.
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
         let m = json!({"block_id": self.id, "method": method, "args": args});
         self.all.ask("block.call", m)
     }
 
-    /// Types a character such as `a` or `+`, or presses a key such as
-    /// `arrow_up`, `enter`, `ctrl+c` or `shift+tab`, and lets go.
+    /// Types a character such as `a` or `+`, or presses and releases a key such as
+    /// `arrow_up`, `enter`, `ctrl+c` or `shift+tab`.
     pub fn key(&self, name: &str) {
         self.hold(name);
         self.release(name);
     }
 
-    /// Presses a key and does not let go.
+    /// Presses a key without releasing it.
     pub fn hold(&self, name: &str) {
         self.send(|s| Some(encode(name, s.releases, 1)));
     }
 
-    /// Lets go of a key. A block that did not ask for this hears nothing.
+    /// Releases a key. Blocks receive this only if they requested key releases.
     pub fn release(&self, name: &str) {
         self.send(|s| s.releases.then(|| encode(name, true, 3)));
     }
@@ -394,14 +395,14 @@ impl Pane {
         self.send(|_| Some(format!("\x1b[{}", if is { 'I' } else { 'O' })));
     }
 
-    /// A click of the left button on a cell, counted from 0. A block that did
-    /// not ask for the mouse hears nothing.
+    /// Left-clicks a cell, counted from 0. Blocks receive this only if they requested
+    /// mouse events.
     pub fn click(&self, column: u16, row: u16) {
         self.mouse(0, column, row, true);
         self.mouse(0, column, row, false);
     }
 
-    /// Down, or up when `lines` is negative.
+    /// Scrolls down, or up if `lines` is negative.
     pub fn scroll(&self, lines: i32, column: u16, row: u16) {
         let button = if lines < 0 { 64 } else { 65 };
         for _ in 0..lines.abs() {
@@ -415,30 +416,30 @@ impl Pane {
         self.send(|s| s.mouse.then_some(text));
     }
 
-    /// Every row of the screen, without the spaces at the end.
+    /// The text on the screen, one line per row, without trailing spaces.
     pub fn text(&self) -> String {
         self.screen(Screen::text).unwrap_or_default()
     }
 
-    /// The picture in pixels behind the text.
+    /// The image behind the text, if there is one.
     pub fn picture(&self) -> Option<Picture> {
         self.screen(Screen::picture).flatten()
     }
 
-    /// How many times the block has drawn itself on this screen.
+    /// The number of times the block has drawn to this screen.
     pub fn drawings(&self) -> u64 {
         self.screen(|s| s.drawings).unwrap_or(0)
     }
 
-    /// The events that the block has sent, the oldest first.
+    /// The events emitted by the block, oldest first.
     pub fn events(&self) -> Vec<(String, Value)> {
         self.all.known().blocks[&self.id].events.clone()
     }
 
-    /// Goes on when this is so.
+    /// Waits until the condition is true.
     ///
     /// # Panics
-    /// After ten seconds, with what is on the screen.
+    /// After ten seconds, printing the contents of the screen.
     pub fn wait(&self, mut is: impl FnMut(&Self) -> bool) {
         let end = Instant::now() + PATIENCE;
         while !is(self) {
@@ -456,12 +457,13 @@ impl Pane {
         self.wait(|p| p.text().contains(text));
     }
 
-    /// One more app looks at the block.
+    /// Shows the block in one more client.
     pub fn view(&self) {
         self.all.view(&self.id);
     }
 
-    /// Every app stops looking, and Rex closes the terminals.
+    /// Hides the block in every client, which makes Rex close its terminals. The block
+    /// is notified a moment later, so wait for its reaction before showing it again.
     pub fn hide(&self) {
         let mut known = self.all.known();
         for view in known.blocks.get_mut(&self.id).unwrap().views.drain(..) {
@@ -470,14 +472,15 @@ impl Pane {
         }
     }
 
-    /// A person closes the pane. Rex keeps the block and its terminal for some
-    /// minutes; only [`Spec::closing`](crate::Spec::closing) makes this known.
+    /// Closes the pane as a user would. Rex keeps the block and its terminal alive for
+    /// a few minutes, and only blocks that use [`Spec::closing`](crate::Spec::closing)
+    /// are notified.
     pub fn close(&self) {
         self.all.known().placed.remove(&self.id);
         self.all.tell_placed();
     }
 
-    /// "Undo Close".
+    /// Undoes the close, like "Undo Close" in Rex.
     pub fn undo_close(&self) {
         self.all.known().placed.insert(self.id.clone());
         self.all.tell_placed();
@@ -500,13 +503,12 @@ impl Pane {
         }
     }
 
-    /// The app is busy and does not read what the block draws, until this is
-    /// called with false.
+    /// Simulates a slow client. While enabled, nothing the block draws is read.
     pub fn stall(&self, is: bool) {
         self.screen(|s| s.stalled = is);
     }
 
-    /// Of the newest view, if there is one.
+    /// The most recent view, if any.
     fn screen<T>(&self, f: impl FnOnce(&mut Screen) -> T) -> Option<T> {
         let screen = {
             let known = self.all.known();
@@ -536,8 +538,8 @@ fn frame(kind: u8, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a terminal sends for a key: with `all`, every key is a sequence that
-/// says if it goes down (1) or up (3).
+/// Encodes a key as a terminal would. With `all`, every key is an escape sequence
+/// that states whether it was pressed (1) or released (3).
 fn encode(name: &str, all: bool, action: u8) -> String {
     let (mut mods, mut key) = (0, name);
     for (bit, prefix) in [(1, "shift+"), (2, "alt+"), (4, "ctrl+"), (1, "shift+")] {
@@ -589,10 +591,10 @@ fn encode(name: &str, all: bool, action: u8) -> String {
     }
 }
 
-/// As much of a terminal as the library uses.
+/// A minimal terminal that supports the features this library uses.
 struct Screen {
     room: Room,
-    /// Empty behind a wide character.
+    /// Empty in the cell after a wide character.
     cells: Vec<String>,
     column: usize,
     row: usize,
@@ -605,7 +607,7 @@ struct Screen {
     coming: Option<Coded>,
 }
 
-/// A picture as it came; only a test that looks at it has to read it.
+/// An image as received. It is only decoded when a test asks for it.
 #[derive(Clone, Default)]
 struct Coded {
     area: Rect,
@@ -659,7 +661,7 @@ impl Screen {
         })
     }
 
-    /// What the terminal answers.
+    /// The terminal's replies to queries.
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.rest.extend_from_slice(bytes);
         let all = std::mem::take(&mut self.rest);
@@ -672,7 +674,7 @@ impl Screen {
         answer
     }
 
-    /// The length of the first thing in it, or nothing if its end is missing.
+    /// The length of the first token, or `None` if it is incomplete.
     fn next(&mut self, b: &[u8], answer: &mut Vec<u8>) -> Option<usize> {
         match b {
             [] | [0x1b] => None,
@@ -708,7 +710,7 @@ impl Screen {
         for c in text.chars() {
             let c = c.to_string();
             let width = Span::raw(c.as_str()).width();
-            // It does not wrap, and what is too long is not seen.
+            // Lines do not wrap; anything past the edge is cut off.
             if self.row < usize::from(self.room.rows) && self.column + width <= columns {
                 let at = self.row * columns + self.column;
                 if width == 0 {
@@ -807,7 +809,7 @@ mod tests {
             rows: 2,
             ..ROOM
         });
-        // In two parts, with a character cut in the middle.
+        // Sent in two parts that split a character.
         let bytes = "\x1b[1;1Hab日c\x1b[0;1mdefg\x1b[2;3Hæ".as_bytes();
         let cut = bytes.len() - 1;
         assert!(screen.feed(&bytes[..cut]).is_empty());

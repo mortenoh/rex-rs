@@ -35,7 +35,7 @@ fn next(b: &[u8]) -> Option<(usize, Option<Event>)> {
             Some((end + PASTE_END.len(), Some(Event::Paste(pasted))))
         }
         [0x1b] => Some((1, Some(key("escape", 0, "")))),
-        // Answers to what the library sent: pictures, colors.
+        // Terminal replies to our own queries about images and colors.
         [0x1b, b'_' | b']' | b'P', ..] => {
             let end = find(b, b"\x1b\\")?;
             if b[1] == b'_' {
@@ -77,7 +77,7 @@ fn mouse(params: &str, down: bool) -> Option<Event> {
     let mut numbers = params.split(';').map(|n| n.parse::<u16>().ok());
     let mut number = || numbers.next().flatten();
     let (button, column, row) = (number()?, number()?, number()?);
-    // The bits for shift, alt and ctrl.
+    // Bit flags for shift, alt and ctrl.
     let what = match (button & !0b11100, down) {
         (0..=2, false) => Click::Release,
         (0, true) => Click::Left,
@@ -144,7 +144,7 @@ fn typed(c: char, mods: u32) -> Event {
             let letter = char::from(c as u8 + b'a' - 1);
             key(&physical(letter), mods | 4, "")
         }
-        // Shift alone, and other keys without a character.
+        // Shift by itself, and other keys that produce no text.
         c if c.is_control() || ('\u{e000}'..='\u{f8ff}').contains(&c) => {
             key("unidentified", mods, "")
         }

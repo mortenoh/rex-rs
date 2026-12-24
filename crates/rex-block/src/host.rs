@@ -1,5 +1,5 @@
-//! The blocks of one program, and the answers to the server's requests.
-//! Knows nothing about sockets, so tests can drive it with plain JSON.
+//! Manages the blocks of one plugin and answers the server's requests. It is
+//! independent of the transport, so tests can drive it with plain JSON.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ const SNAPSHOT: &str = "state.json";
 const MAX_COLUMNS: u64 = 500;
 const MAX_ROWS: u64 = 300;
 
-/// A number for the connection that a block belongs to.
+/// Identifies the connection that a block belongs to.
 pub type Link = usize;
 
 pub struct Host {
@@ -35,7 +35,7 @@ struct Kind {
     make: Make,
 }
 
-/// Also says whether the saved state, if there was one, fits the block.
+/// Also reports whether the saved state, if any, could be restored.
 type Make = fn(Value, Option<&Value>, &mut Cx<'_>) -> Result<(Box<dyn AnyBlock>, bool), Error>;
 
 struct Live {
@@ -47,7 +47,7 @@ struct Live {
     wake: Option<Instant>,
 }
 
-/// [`Block`] without its types.
+/// A type-erased [`Block`].
 trait AnyBlock {
     fn state(&self) -> Result<Value, Error>;
     fn draw(&self, buffer: &mut Buffer);
@@ -116,7 +116,7 @@ impl Host {
         Ok(())
     }
 
-    /// The response, after the events that the request led to.
+    /// The response, preceded by any events that the request caused.
     pub fn handle(&mut self, link: Link, request: Request, now: Instant) -> Vec<Outgoing> {
         let p = request.payload;
         let id = p["block_id"].as_str().unwrap_or_default().to_owned();
@@ -140,7 +140,7 @@ impl Host {
         out
     }
 
-    /// The block types in the form that Server 1.1 wants.
+    /// The block types in the format expected by Rex 1.1.
     pub(crate) fn creators(&self) -> Vec<Value> {
         self.kinds.iter().map(|k| k.spec.for_pipes()).collect()
     }
@@ -159,7 +159,7 @@ impl Host {
         live.is_some_and(|l| self.kinds[l.kind].spec.wants_mouse())
     }
 
-    /// The blocks that want to hear when their pane is closed.
+    /// The blocks that want to be notified when their pane is closed.
     pub(crate) fn wanting_closing(&self) -> Vec<String> {
         let wants = |l: &Live| self.kinds[l.kind].spec.wants_closing();
         let some = self.blocks.iter().filter(|(_, l)| wants(l));
@@ -175,7 +175,7 @@ impl Host {
         self.blocks.contains_key(id)
     }
 
-    /// Something typed in the block's terminal.
+    /// Handles input typed in the block's terminal.
     pub(crate) fn input(&mut self, id: &str, event: Event, now: Instant) -> Vec<Outgoing> {
         let mut out = Vec::new();
         let result = self.with(id, now, &mut out, |live, cx| {
@@ -192,7 +192,7 @@ impl Host {
         self.blocks.values().filter_map(|b| b.wake).min()
     }
 
-    /// Wakes every block whose time has come.
+    /// Wakes every block whose timer has expired.
     pub fn wake(&mut self, now: Instant) -> Vec<(Link, Outgoing)> {
         let due: Vec<_> = self
             .blocks
@@ -234,7 +234,7 @@ impl Host {
             return Err(Error::bad_request("block_id is missing"));
         }
         let Kind { spec, make } = &self.kinds[kind];
-        // The own copy is never older than the server's snapshot.
+        // Our own copy is never older than the server's snapshot.
         let saved = self.store.load(spec.creator(), id).or_else(|| {
             let dir = p["dir"].as_str()?;
             store::read(&Path::new(dir).join(SNAPSHOT))
@@ -243,7 +243,7 @@ impl Host {
         let mut cx = Cx::new(id, &session);
         let (block, fits) = guard(|| make(p["options"].clone(), saved.as_ref(), &mut cx))??;
         if let (false, Some(saved)) = (fits, &saved) {
-            // An error here would make Rex forget the block for good.
+            // An error here would make Rex discard the block permanently.
             log::line(&format!(
                 "{id}: the saved state does not fit, starting anew"
             ));
@@ -333,7 +333,7 @@ impl Host {
         result?
     }
 
-    /// Does what a block asked for, and saves its state if that changed.
+    /// Carries out what a block requested, and saves its state if it changed.
     fn settle(
         &mut self,
         id: &str,
@@ -389,8 +389,8 @@ fn draw(block: &dyn AnyBlock, args: &Value) -> Result<Value, Error> {
     Ok(json!({"columns": columns, "rows": rows, "lines": lines(&buffer)}))
 }
 
-/// A program that ends takes all its blocks with it, and Rex 1.0.1 does not
-/// start it again. So a panic has to stay inside the call.
+/// When a program exits, all its blocks are lost and Rex 1.0.1 does not restart it.
+/// Panics must therefore be contained within the call.
 fn guard<T>(f: impl FnOnce() -> T) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|p| {
         let text = message(&*p);

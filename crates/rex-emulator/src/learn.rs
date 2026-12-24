@@ -1,17 +1,18 @@
-//! Learns its way into every game of a folder, one after another, without
-//! knowing anything of their rules:
+//! Explores every game in a folder automatically, without any knowledge of its rules:
 //!
 //! `rex-nes learn FOLDER OUT SECONDS [WORDS]`
 //!
-//! What counts is to see something new. The search keeps the first run to each
-//! picture, made so coarse that only a real change makes another one. A round
-//! begins at a picture that was tried little, presses buttons at random, and
-//! remembers what it comes to. For each game OUT gets a file with the buttons
-//! of the run that went through the most new pictures, which the block can play
-//! with `restart`, and a line in `games.jsonl`. Games that are there already
-//! are left out, but for those that came out another way on the full console,
-//! so that the program can go on where it was stopped. When a processor stops,
-//! which is mostly a fault of the emulator, the run to there is kept as well.
+//! The goal is to reach screens that have not been seen before. The search keeps the
+//! first run that reached each screen, reduced so far that only real changes count.
+//! Each round starts from a rarely tried screen, presses random buttons and records
+//! where that leads.
+//!
+//! For each game, OUT receives a file with the inputs of the run that discovered the
+//! most screens, which the block can replay with `restart`, and a line in
+//! `games.jsonl`. The search can be interrupted and resumed: finished games are
+//! skipped, unless their run ended differently when replayed with full emulation. If
+//! the CPU halts, which usually means an emulator bug, the run up to that point is
+//! saved too.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -25,19 +26,19 @@ use std::{fs, thread};
 
 use crate::{Console, library};
 
-/// Frames between two looks at the picture.
+/// Frames between two checks of the screen.
 const LOOK: u32 = 12;
-/// More pictures than this take too much memory.
+/// Limits memory use.
 const MOST: usize = 5000;
-/// The longest run, five minutes of the game.
+/// The longest run: five minutes of game time.
 const LONGEST: u64 = 18_000;
 
-/// A console that can play many games at once, and quickly.
+/// A console that can run many copies of a game at high speed.
 pub trait Learner: Console + Clone + Send + Sync {
-    /// What can be left out, the picture and the sound, the quickest first.
+    /// Combinations of video and sound that can be skipped, fastest first.
     const LEAVES: &'static [(bool, bool)];
 
-    /// Does not work out the picture, or the sound, until told otherwise.
+    /// Skips the emulation of video, sound or both, until called again.
     fn leave_out(&mut self, picture: bool, sound: bool);
 }
 
@@ -52,7 +53,7 @@ struct Run<C> {
     console: C,
     frames: u64,
     way: Option<Arc<Way>>,
-    /// So many pictures were new when this run came to them.
+    /// The number of new screens this run had discovered.
     news: u32,
 }
 
@@ -60,7 +61,7 @@ impl<C: Learner> Run<C> {
     fn hold(&mut self, buttons: u32, frames: u32, (quick, silent): (bool, bool)) {
         let mut sound = Vec::new();
         for left in (0..frames).rev() {
-            // Only the picture that is looked at has to be drawn.
+            // Only frames that are checked need to be drawn.
             self.console.leave_out(quick && left > 0, silent);
             self.console.frame([buttons, 0], &mut sound);
             sound.clear();
@@ -87,7 +88,7 @@ impl<C: Learner> Run<C> {
         out
     }
 
-    /// The picture as 8 by 8 fields of four shades.
+    /// The screen reduced to 8 by 8 areas with four shades each.
     fn look(&self) -> u128 {
         let screen = self.console.screen();
         let (width, height) = (screen.width, screen.height);
@@ -97,7 +98,7 @@ impl<C: Learner> Run<C> {
             sums[i / width * 8 / height * 8 + i % width * 8 / width] += r * 3 + g * 6 + b;
         }
         let all = (width * height / 64) as u64 * 2550 / 4 + 1;
-        // Dark games would have one shade only.
+        // Otherwise dark games would have a single shade.
         sums.iter()
             .fold(0, |seen, s| seen << 2 | u128::from((s * 2 / all).min(3)))
     }
@@ -124,7 +125,7 @@ impl Dice {
         (self.0 >> 20) as usize % n
     }
 
-    /// Mostly a direction with or without a button, now and then Start.
+    /// Mostly a direction with or without a button, and occasionally Start.
     fn buttons<C: Console>(&mut self) -> u32 {
         let named = |name| {
             let mut all = C::INFO.buttons.iter();
@@ -149,7 +150,7 @@ impl Dice {
     }
 }
 
-/// Remembers a picture that nobody has seen.
+/// Stores a screen that has not been seen before.
 fn note<C: Learner>(run: &mut Run<C>, known: &Mutex<Known<C>>) {
     let look = run.look();
     let mut known = known.lock().unwrap();
@@ -171,7 +172,7 @@ fn note<C: Learner>(run: &mut Run<C>, known: &Mutex<Known<C>>) {
 fn pick<C: Learner>(known: &Mutex<Known<C>>, dice: &mut Dice) -> Run<C> {
     let mut known = known.lock().unwrap();
     let count = known.spots.len();
-    // The last ones are the furthest, and get half of the rounds.
+    // The latest screens are the furthest into the game and get half of the rounds.
     let from = if dice.below(2) == 0 {
         count - count.div_ceil(8)
     } else {
@@ -193,7 +194,7 @@ struct Learned<C> {
     stopped: Option<Run<C>>,
 }
 
-/// Nothing if the game stops before its first picture.
+/// Returns `None` if the game stops before its first screen.
 fn learn<C: Learner>(console: &C, quick: (bool, bool), time: Duration) -> Option<Learned<C>> {
     let threads = thread::available_parallelism()
         .map_or(4, |n| n.get() - 2)
@@ -250,7 +251,7 @@ fn learn<C: Learner>(console: &C, quick: (bool, bool), time: Duration) -> Option
     })
 }
 
-/// The run once more with all of the console.
+/// Replays the run with full emulation.
 fn agrees<C: Learner>(console: &C, run: &Run<C>) -> bool {
     let (mut full, mut sound) = (console.clone(), Vec::new());
     full.leave_out(false, false);
@@ -283,8 +284,8 @@ fn json<C: Learner>(run: &Run<C>) -> String {
     out + "]}"
 }
 
-/// The program: the folder of games, that for what is learned, the seconds for
-/// each game, and words that its name has.
+/// The command line program. Its arguments are the ROM folder, the output folder,
+/// the number of seconds per game, and optional words to filter games by name.
 pub fn run<C: Learner>(args: &[String]) {
     let [from, out, seconds, words @ ..] = args else {
         eprintln!("use: learn FOLDER OUT SECONDS [WORDS]");
@@ -314,9 +315,9 @@ pub fn run<C: Learner>(args: &[String]) {
         let one = panic::catch_unwind(AssertUnwindSafe(|| {
             let bytes = library::load(&game.path, C::INFO.extensions).map_err(|e| e.to_string())?;
             let console = C::load(&bytes)?;
-            // Without a picture some games go another way, those with a chip
-            // that counts lines above all, and without sound those that play
-            // samples. A short try tells what can be left out.
+            // Some games behave differently without video, mostly those with a scanline
+            // counter, or without sound, if they play samples. A short test shows what
+            // can be skipped.
             let short = time / 8;
             let mut quick = C::LEAVES
                 .iter()
@@ -326,7 +327,7 @@ pub fn run<C: Learner>(args: &[String]) {
             let none = "the processor stops before the first picture";
             let mut l = learn(&console, quick, time).ok_or(none)?;
             let mut same = agrees(&console, &l.best);
-            // What was good for a short while may still go wrong later.
+            // A run that matched in the short test can still diverge later.
             if !same && quick != (false, false) {
                 quick = (false, false);
                 l = learn(&console, quick, time).ok_or(none)?;

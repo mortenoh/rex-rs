@@ -1,5 +1,6 @@
-//! The start of Server 1.1: lines of JSON over two pipes, and for each block a
-//! socket on which it is a terminal program. Seen on 1.1.0-preview.2.
+//! Startup and connection handling for Rex 1.1: JSON lines over two pipes, plus a
+//! socket per block on which the block acts as a terminal program. Based on
+//! 1.1.0-preview.2.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -21,25 +22,26 @@ use crate::spec::CHANGED;
 use crate::wire::{Notice, Outgoing, Reply, Request};
 use crate::{Error, Event, Host, log, screen};
 
-/// Holds the numbers of the two pipes, to read from and to write to.
+/// Environment variable with the file descriptors of the two pipes, read end first.
 pub const PIPES: &str = "REX_PLUGIN_PIPES";
 
-/// The newest revision that this was tested with.
+/// The latest protocol revision this was tested with.
 const API_REVISION: u64 = 64;
 const SLOW: Duration = Duration::from_secs(5);
 
-/// The first byte on a data socket; the token follows.
+/// The first byte sent on a data socket, followed by the token.
 const TERMINAL: u8 = 1;
-/// The kinds of frames that come back on it.
+/// The frame types received on a data socket.
 pub(crate) const TYPED: u8 = 1;
 pub(crate) const RESIZED: u8 = 2;
 const MAX_FRAME: usize = 16 << 20;
 
-/// Alternate screen, bracketed paste, focus, no cursor, no wrap, clear keys.
+/// Alternate screen, bracketed paste, focus events, hidden cursor, no line wrap,
+/// reset keyboard mode.
 const BEGIN: &str = "\x1b[?1049;2004;1004h\x1b[?25;7l\x1b[=1;1u\x1b[2J";
-/// Every key as a sequence, with its repeats and releases.
+/// Report every key as an escape sequence, including repeats and releases.
 const RELEASES: &str = "\x1b[=11;1u";
-/// Buttons and the wheel, with numbers for the cells.
+/// Report mouse buttons and scrolling, with numeric cell positions.
 const MOUSE: &str = "\x1b[?1000;1006h";
 const DRAW: &str = "\x1b[?2026h";
 const DRAWN: &str = "\x1b[?2026l";
@@ -50,14 +52,14 @@ pub(crate) enum Arrived {
     Gone,
     Frame(u64, u8, Vec<u8>),
     Closed(u64),
-    /// So many bytes of a drawing are on their way to the app.
+    /// The number of bytes of a drawing still being sent to the client.
     Written(u64, usize),
-    /// The blocks that are in a window.
+    /// The blocks that are currently in a window.
     Placed(HashSet<String>),
 }
 
 struct Terminal {
-    /// The number that the server gave.
+    /// The ID assigned by the server.
     stream: u64,
     block: String,
     socket: UnixStream,
@@ -67,9 +69,9 @@ struct Terminal {
     lines: Vec<String>,
     picture: Option<Picture>,
     asked: bool,
-    /// A thread writes the drawings, so that a slow app does not hold up the
-    /// blocks. While it is busy the next ones are left out, and then comes the
-    /// newest.
+    /// Drawings are written by a separate thread, so a slow client does not block the
+    /// plugin. While that thread is busy, newer drawings replace each other and only
+    /// the latest is sent.
     writer: Sender<Vec<u8>>,
     busy: bool,
     behind: bool,
@@ -79,30 +81,30 @@ struct Server<W: Write> {
     out: W,
     host: Host,
     endpoint: String,
-    /// By a number of our own: the server counts the streams of each block from
-    /// 1, so two blocks have the same ones.
+    /// Keyed by our own IDs. The server numbers the streams of each block from 1, so
+    /// its IDs are not unique across blocks.
     terminals: HashMap<u64, Terminal>,
     opened: u64,
     numbers: HashMap<String, u64>,
     arrive: Sender<Arrived>,
-    /// Off in tests, where there is no Rex to ask.
+    /// Disabled in tests, where there is no Rex to query.
     may_watch: bool,
     watch: Option<Watch>,
     looks: HashMap<String, Looks>,
 }
 
-/// What is known about who sees a block.
+/// What we know about a block's visibility.
 #[derive(Default)]
 struct Looks {
-    /// It had a terminal at some time.
+    /// A terminal has been attached at least once.
     opened: bool,
     placed: bool,
-    /// It was in a window and is no more.
+    /// The block was in a window, but no longer is.
     gone: bool,
     told: Option<bool>,
 }
 
-/// Runs until the server says so or goes away.
+/// Runs until the server asks the plugin to stop or disconnects.
 pub fn serve(pipes: &str, host: Host) -> io::Result<()> {
     let open = |fd: Option<&str>, write: bool| {
         let fd: u32 = fd
@@ -182,7 +184,7 @@ impl<W: Write> Server<W> {
         self.out.flush()
     }
 
-    /// False when it is time to end.
+    /// Returns false when it is time to exit.
     fn line(&mut self, line: &str) -> io::Result<bool> {
         log::line(&format!("< {line}"));
         let Ok(mut m) = serde_json::from_str::<Value>(line) else {
@@ -245,7 +247,7 @@ impl<W: Write> Server<W> {
                 self.send(&json!({"type": "bye", "reason": "shutdown"}))?;
                 return Ok(false);
             }
-            // The server expects an answer to everything with an id.
+            // The server expects a response to every message with an ID.
             other if m["id"].is_u64() && other != "reply" => {
                 self.reply(&m["id"], Err(Error::method_not_found(other)))?;
             }
@@ -284,8 +286,9 @@ impl<W: Write> Server<W> {
         self.send(&m)
     }
 
-    /// Sends the events of blocks. `changed` means a new picture here, and
-    /// stays inside: an animation would else wake every block of the session.
+    /// Sends the events emitted by blocks. `changed` only triggers a redraw here and
+    /// is not forwarded, since an animation would otherwise wake every block in the
+    /// session.
     fn tell(&mut self, all: Vec<Outgoing>) -> io::Result<()> {
         let mut changed = Vec::new();
         for o in all {
@@ -318,7 +321,7 @@ impl<W: Write> Server<W> {
         Ok(())
     }
 
-    /// The reader of the socket then says that it is closed.
+    /// The thread reading the socket then reports that it is closed.
     fn hang_up(&self, block: &str, which: impl Fn(&Terminal) -> bool) {
         for t in self.terminals.values() {
             if t.block == block && which(t) {
@@ -440,7 +443,7 @@ impl<W: Write> Server<W> {
         for block in self.host.wanting_closing() {
             let looks = self.looks.entry(block.clone()).or_default();
             let placed = blocks.contains(&block);
-            // One that never was in a window is there for a program to use.
+            // A block that was never in a window is being used by a program.
             looks.gone = !placed && (looks.placed || looks.gone);
             looks.placed = placed;
             self.look(&block)?;
@@ -448,7 +451,7 @@ impl<W: Write> Server<W> {
         Ok(())
     }
 
-    /// Tells the block if someone sees it, when that is new.
+    /// Tells the block when its visibility changes.
     fn look(&mut self, block: &str) -> io::Result<()> {
         if !self.host.has(block) {
             return Ok(());
@@ -500,14 +503,14 @@ impl<W: Write> Server<W> {
                 continue;
             }
             let out = format!("{DRAW}{out}{DRAWN}");
-            // It fails only when the socket is closed, which its reader reports.
+            // This fails only if the socket is closed, which the reader reports.
             t.busy = t.writer.send(out.into_bytes()).is_ok();
         }
         Ok(())
     }
 }
 
-/// Ends when the terminal is dropped, or when the app is gone.
+/// Exits when the terminal is dropped or the client disconnects.
 fn write(number: u64, socket: &UnixStream, done: Sender<Arrived>) -> io::Result<Sender<Vec<u8>>> {
     let mut socket = socket.try_clone()?;
     let (writer, drawings) = channel::<Vec<u8>>();
@@ -515,7 +518,7 @@ fn write(number: u64, socket: &UnixStream, done: Sender<Arrived>) -> io::Result<
         for drawing in drawings {
             if let Err(e) = socket.write_all(&drawing) {
                 log::line(&format!("terminal {number}: {e}"));
-                // Ends the reader too, which then reports it.
+                // This also stops the reader, which then reports the disconnect.
                 let _ = socket.shutdown(Shutdown::Both);
                 return;
             }
@@ -528,7 +531,7 @@ fn write(number: u64, socket: &UnixStream, done: Sender<Arrived>) -> io::Result<
 }
 
 impl Terminal {
-    /// What to write so that the terminal shows the new drawing.
+    /// The output needed to update the terminal to the new drawing.
     fn update(&mut self, buffer: &Buffer, picture: Option<Picture>) -> String {
         let mut out = String::new();
         let lines = screen::ansi(buffer);
@@ -562,7 +565,7 @@ impl Room {
     }
 }
 
-/// Four numbers of four bytes: columns, rows, and the size of a cell.
+/// Four 32-bit numbers: columns, rows, cell width and cell height.
 fn room(b: &[u8]) -> Option<Room> {
     let n = |i: usize| {
         let four = b.get(i * 4..i * 4 + 4)?.try_into().ok()?;
@@ -576,7 +579,7 @@ fn room(b: &[u8]) -> Option<Room> {
     })
 }
 
-/// A kind, a length of four bytes, and that many bytes.
+/// A frame type, a 32-bit length, and the payload.
 fn read_frame(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut head = [0; 5];
     from.read_exact(&mut head)?;
@@ -662,7 +665,7 @@ mod tests {
         }
     }
 
-    /// Rex keeps the terminal of a closed pane open, for "Undo Close".
+    /// Rex keeps the terminal of a closed pane open for "Undo Close".
     #[test]
     fn a_closed_pane_is_not_shown_though_its_terminal_is_open() {
         let mut host = Host::new(Store::none());
@@ -721,7 +724,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // The list can be older than the block, and the second has no window.
+        // The list may predate the block, and the second block has no window.
         assert_eq!(told(&[]), []);
         assert_eq!(told(&["block:1"]), []);
         assert_eq!(told(&[]), [("block:1".into(), false)]);
@@ -729,7 +732,7 @@ mod tests {
         assert_eq!(told(&["block:1"]), [("block:1".into(), true)]);
     }
 
-    /// The messages are from a trace of 1.1.0-preview.2, shortened.
+    /// The messages are taken from a trace of 1.1.0-preview.2 and shortened.
     #[test]
     fn a_block_is_made_drawn_typed_in_and_resized() {
         let dir = std::env::temp_dir().join(format!("rex-pipes-{}", std::process::id()));
@@ -794,7 +797,7 @@ mod tests {
             .unwrap();
         until(&mut data, "arrow_up 60");
 
-        // The server counts the streams of each block from 1.
+        // The server numbers the streams of each block from 1.
         say(
             json!({"type": "block.create", "id": 5, "session_id": "session:1",
             "block_id": "block:2", "creator": "test.last", "flavor": "default"}),
@@ -824,7 +827,8 @@ mod tests {
         drop(data);
         assert_eq!(next()["type"], "data.closed");
 
-        // Two look at this one. It hears of the first to come and the last to go.
+        // Two clients view this block. It is told when the first one arrives and
+        // when the last one leaves.
         say(
             json!({"type": "block.create", "id": 8, "session_id": "session:1",
             "block_id": "block:3", "creator": "test.watched", "flavor": "default"}),

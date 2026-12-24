@@ -1,4 +1,4 @@
-//! What happens to a block, and around it.
+//! Input and other events that a block can receive.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -8,27 +8,27 @@ pub enum Event {
     Key(Key),
     Paste(String),
     Focus(bool),
-    /// For a block that asks for it with [`Spec::mouse`](crate::Spec::mouse).
-    /// Only from Server 1.1 on; 1.0 sends `mouse` and `wheel` as `Other`.
+    /// Requires [`Spec::mouse`](crate::Spec::mouse) and Rex 1.1. Rex 1.0 sends
+    /// `mouse` and `wheel` as `Other`.
     Mouse(Mouse),
-    /// Someone began to look at the block, or nobody does any more. A pane that
-    /// a person closes goes on for some minutes, so that it can be opened
-    /// again: stop sound and other work here. Rex itself is silent about such a
-    /// pane, so ask for it with [`Spec::closing`](crate::Spec::closing). Only
-    /// from Server 1.1 on.
+    /// The block became visible or hidden. Rex keeps a closed pane alive for a few
+    /// minutes so that the user can undo the close, so stop sound and other
+    /// background work when the block is hidden. Rex does not report closed panes by
+    /// itself; enable that with [`Spec::closing`](crate::Spec::closing). Requires
+    /// Rex 1.1.
     Shown(bool),
-    /// An event of another block in the same session, such as a terminal's
-    /// `process_changed`. A block does not get its own events back.
+    /// An event from another block in the same session, such as a terminal's
+    /// `process_changed`. A block does not receive its own events.
     Sibling(Sibling),
-    /// Everything else, as the server sent it: `mouse`, `wheel`,
-    /// `session_view_changed`, `client_connected`, `block_closed` and more.
+    /// Any other event, exactly as the server sent it: `mouse`, `wheel`,
+    /// `session_view_changed`, `client_connected`, `block_closed` and so on.
     Other {
         kind: String,
         payload: Value,
     },
 }
 
-/// The cells are counted from 0, from the top left corner of the block.
+/// Cell positions start at 0 in the top left corner of the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mouse {
     pub what: Click,
@@ -41,7 +41,7 @@ pub enum Click {
     Left,
     Middle,
     Right,
-    /// A button is let go.
+    /// A mouse button was released.
     Release,
     WheelUp,
     WheelDown,
@@ -52,9 +52,9 @@ pub enum Click {
 pub struct Key {
     /// The physical key, such as `key_a` or `arrow_up`.
     pub key: String,
-    /// Joined with `+`, such as `shift+ctrl`.
+    /// Modifiers joined with `+`, such as `shift+ctrl`.
     pub mods: String,
-    /// What the key typed on the user's own layout.
+    /// The text produced by the key in the user's keyboard layout.
     pub text: String,
     /// `press`, `repeat` or `release`.
     pub action: String,
@@ -75,7 +75,7 @@ impl Key {
         self.action != "release"
     }
 
-    /// The text for a key that types, else the name with its modifiers:
+    /// The typed text if there is any, otherwise the key name with its modifiers:
     /// `+`, `q`, `arrow_up`, `ctrl+key_c`.
     pub fn name(&self) -> String {
         let mods: Vec<_> = self

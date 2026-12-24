@@ -1,4 +1,4 @@
-//! Drives blocks with the messages that a Rex 1.0.1 server sent.
+//! Tests blocks with messages recorded from a Rex 1.0.1 server.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -93,7 +93,7 @@ impl Server {
         }
     }
 
-    /// The reply, and the names of the events before it.
+    /// The response, and the names of the events sent before it.
     fn ask(&mut self, method: &str, payload: Value) -> (Value, Vec<String>) {
         let request = json!({"id": "control-7", "method": method, "payload": payload});
         let request = serde_json::from_value(request).unwrap();
@@ -141,7 +141,7 @@ impl Server {
     }
 }
 
-/// A folder of its own for each test, removed at the end.
+/// A separate directory for each test, removed on drop.
 struct Dir(PathBuf);
 
 impl Dir {

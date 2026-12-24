@@ -1,7 +1,7 @@
-//! What emulators that are Rex blocks have in common: the list of games and its
-//! search, zip files, the picture in pixels or characters, sound, keys, saved
-//! memory, and methods for scripts. An emulator gives a [`Console`], and
-//! [`serve`] makes it a block:
+//! Shared code for running console emulators as Rex blocks: a searchable list of
+//! games, zip support, video as pixels or characters, sound, input, battery saves
+//! and methods for scripts. Implement [`Console`] for your emulator, and [`serve`]
+//! turns it into a block:
 //!
 //! ```no_run
 //! # use rex_emulator::{Console, Info, Screen};

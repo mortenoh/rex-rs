@@ -1,6 +1,6 @@
 [package]
 name = "rex-emulator"
-description = "What emulators that are Rex blocks have in common (unofficial)"
+description = "Shared code for running console emulators as Rex terminal blocks (unofficial)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

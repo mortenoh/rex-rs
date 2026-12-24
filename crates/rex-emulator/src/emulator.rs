@@ -1,4 +1,4 @@
-//! The block: a list of games, and the one that is played.
+//! The emulator block: the game list and the running game.
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -21,24 +21,23 @@ use crate::pads::{self, Pads};
 use crate::view::{self, View};
 use crate::{Console, Screen};
 
-/// Without a message that a key was let go, it counts as held for so long.
+/// How long a key counts as held if the client does not report key releases.
 const HELD: Duration = Duration::from_millis(200);
-/// A console looks at its buttons once in a picture, so one that is let go at
-/// once stays down for three.
+/// Consoles read their buttons once per frame, so a very short press is extended to
+/// three frames.
 const LEAST: u32 = 3;
-/// How many keys the method `status` remembers.
+/// The number of recent keys reported by the `status` method.
 const KEYS: usize = 16;
-/// The most frames that one step of a method holds its buttons.
+/// The maximum number of frames per scripted step.
 const MOST: u32 = 3600;
-/// The lines above the first game in the list.
+/// The number of header lines above the game list.
 const ABOVE: u16 = 3;
-/// How many games the wheel moves at once.
+/// The number of rows to move per scroll step.
 const WHEEL: usize = 3;
-/// How often the list looks at the controllers, with and without one.
+/// How often the list polls for controller input, with and without a controller.
 const PADS: Duration = Duration::from_millis(16);
 const NO_PADS: Duration = Duration::from_millis(100);
-/// A held cross moves on in the list after this many looks, and then at each
-/// fourth.
+/// A held D-pad starts repeating after this many polls, then on every fourth.
 const REPEAT: u32 = 24;
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
@@ -47,7 +46,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(5);
 struct Options {
     #[serde(default = "roms")]
     roms: String,
-    /// The name of a sound device, until another is chosen with a key.
+    /// The initial output device, until the user switches to another one.
     output: Option<String>,
     /// Plays at volume 0, for tests.
     #[serde(default)]
@@ -125,19 +124,19 @@ struct Running<C> {
     save_at: Instant,
     paused: bool,
     next: Instant,
-    /// To say how fast it runs: when counting began, and the frames since.
+    /// Used to measure the speed: the start of the interval and the frames since then.
     since: Instant,
     frames: u32,
-    /// Since the game began.
+    /// Frames since the game started.
     total: u64,
     fps: f64,
     loudest: f32,
 }
 
 struct Held {
-    /// In how many frames the console has seen it.
+    /// The number of frames in which the console has seen this button.
     frames: u32,
-    /// When it goes up, if that is known.
+    /// When the button is released, if known.
     until: Option<Instant>,
 }
 
@@ -151,33 +150,33 @@ struct Emulator<C: Console> {
     running: Option<Running<C>>,
     audio: Option<Audio>,
     held: HashMap<u32, Held>,
-    /// This app tells when a key is let go.
+    /// Whether the client reports key releases.
     releases: bool,
-    /// Buttons that methods hold, one after another, and for how many frames.
+    /// Queued scripted steps: the buttons to hold and the number of frames.
     pressed: VecDeque<(u32, u32)>,
     sound: Vec<[f32; 2]>,
     message: Option<String>,
-    /// Opened when the pane first has the keyboard.
+    /// Opened when the pane first receives focus.
     pads: Option<Pads>,
-    /// What the controllers held at the last look, and for how many looks.
+    /// The controller state at the last poll, and how many polls it has lasted.
     pads_held: [u16; 2],
     pads_looks: u32,
-    /// All that they ever held, for the method `status`.
+    /// Every button pressed so far, for the `status` method.
     pads_seen: u16,
-    /// What was held when the game began. It is for the list, until let go.
+    /// Buttons held when the game started. They are ignored until released.
     pads_old: [u16; 2],
-    /// The first game in view, and how many there is room for.
+    /// The first visible game, and the number of visible rows.
     top: Cell<usize>,
     rows: Cell<usize>,
-    /// The place in the list that was clicked last.
+    /// The list entry that was clicked last.
     clicked: Option<usize>,
-    /// The pane has the keyboard.
+    /// Whether the pane has focus.
     focus: bool,
-    /// The game waits because nobody looks, and not because it was told to.
+    /// The game was paused because the pane is hidden, not by the user.
     hidden: bool,
-    /// Nobody looks at the pane.
+    /// Whether the pane is hidden.
     unseen: bool,
-    /// The last keys, and the buttons that the console saw since a game began.
+    /// Recent keys, and the buttons the console has received since the game started.
     keys: VecDeque<(Instant, String)>,
     seen: u32,
 }
@@ -208,7 +207,7 @@ impl<C: Console> Emulator<C> {
         }
     }
 
-    /// Names that begin with what was typed come first.
+    /// Names that start with the search text come first.
     fn found(&self) -> Vec<&Game> {
         let words = self.filter.to_lowercase();
         let has = |g: &&Game| {
@@ -255,7 +254,7 @@ impl<C: Console> Emulator<C> {
         Ok(())
     }
 
-    /// Back to the list.
+    /// Returns to the game list.
     fn leave(&mut self) {
         self.keep();
         self.running = None;
@@ -280,8 +279,8 @@ impl<C: Console> Emulator<C> {
         }
     }
 
-    /// A closed pane lives on for minutes, in case it is opened again. The game
-    /// waits for that without a sound, and then goes on where it was.
+    /// A closed pane stays alive for a few minutes so the user can undo the close. The
+    /// game is paused and silent during that time, and continues when the pane returns.
     fn shown(&mut self, shown: bool, cx: &mut Cx<'_>) {
         self.unseen = !shown;
         if self.running.is_none() {
@@ -328,8 +327,8 @@ impl<C: Console> Emulator<C> {
         self.pads_in_list(cx);
     }
 
-    /// What the controllers hold, which count only for the pane with the
-    /// keyboard, and what is new since the last look.
+    /// Returns the held controller buttons and those pressed since the last poll.
+    /// Controllers only affect the focused pane.
     fn look_at_pads(&mut self) -> ([u16; 2], u16) {
         let held = match &mut self.pads {
             Some(pads) if self.focus => pads.held(),
@@ -411,7 +410,7 @@ impl<C: Console> Emulator<C> {
         buttons
     }
 
-    /// All steps are looked at before the first is taken.
+    /// Validates all steps before running any of them.
     fn steps(steps: &[Step]) -> Result<Vec<(u32, u32)>, Error> {
         let bits = |step: &Step| {
             let mut all = 0;
@@ -449,8 +448,8 @@ impl<C: Console> Emulator<C> {
         };
         let Some(r) = &mut self.running else { return };
         if let Some(audio) = &self.audio {
-            // Two clocks never agree: a little faster when few samples wait,
-            // a little slower when there are many.
+            // The game and audio clocks drift apart: speed up slightly when the queue is
+            // short, slow down when it is long.
             let target = audio.cushion() as f64;
             let off = (target - audio.waiting() as f64) / target;
             r.console
@@ -560,7 +559,7 @@ impl<C: Console> Emulator<C> {
         cx.redraw();
     }
 
-    /// Starts the game that is selected.
+    /// Starts the selected game.
     fn play(&mut self, cx: &mut Cx<'_>) {
         let path = self.found().get(self.selected).map(|g| g.path.clone());
         if let Some(path) = path
@@ -570,8 +569,8 @@ impl<C: Console> Emulator<C> {
         }
     }
 
-    /// The first click on a game selects it and the second plays it: one click
-    /// alone may be meant for the pane.
+    /// The first click selects a game and the second one starts it, because a single
+    /// click may only be meant to focus the pane.
     fn mouse_in_list(&mut self, mouse: Mouse, cx: &mut Cx<'_>) {
         let (top, rows) = (self.top.get(), self.rows.get());
         let count = self.found().len();
@@ -620,15 +619,17 @@ impl<C: Console> Emulator<C> {
         }
         Line::from(head).bold().render(row(0), buffer);
         let search = match (self.focus, self.filter.is_empty()) {
-            (false, _) => Line::from(" Search: click here first, then type".to_owned()).yellow(),
-            (true, true) => Line::from(" Search: _ type a name, such as mario".to_owned()).cyan(),
+            (false, _) => Line::from(" Search: click here, then type".to_owned()).yellow(),
+            (true, true) => {
+                Line::from(" Search: _ type part of a name, such as mario".to_owned()).cyan()
+            }
             (true, false) => Line::from(format!(" Search: {}_", self.filter))
                 .cyan()
                 .bold(),
         };
         search.render(row(1), buffer);
         let rows = usize::from(area.height.saturating_sub(5));
-        // It moves only as far as it has to, so that a row stays under the mouse.
+        // Scroll only as far as needed, so rows stay in place under the mouse.
         let from =
             (self.top.get().min(self.selected)).max((self.selected + 1).saturating_sub(rows));
         let from = from.min(found.len().saturating_sub(rows));
@@ -647,8 +648,7 @@ impl<C: Console> Emulator<C> {
         if let Some(m) = &self.message {
             Line::from(format!(" {m}")).red().render(row(foot), buffer);
         } else {
-            let hints =
-                " type to search   up/down or click choose   enter or click again play   esc clear";
+            let hints = " type to search   up/down or click: select   enter or second click: play   esc: clear";
             Line::from(hints).dim().render(row(foot), buffer);
         }
     }
@@ -726,43 +726,43 @@ impl<C: Console> Block for Emulator<C> {
         let roms = format!(
             "A folder, searched with all below it for .{ends} and .zip, or one such file. Defaults to ~/roms."
         );
-        Spec::new(C::INFO.id, C::INFO.name, "Plays the games in a folder.")
+        Spec::new(C::INFO.id, C::INFO.name, "Play the games in a folder.")
             .options(json!({
                 "roms": {"type": "string", "description": roms},
-                "output": {"type": "string", "description": "The sound device to begin with. The method status lists them."},
+                "output": {"type": "string", "description": "Name of the output device to use. The status method lists the available devices."},
                 "mute": {"type": "boolean"},
             }))
             .releases()
             .mouse()
             .closing()
             .method(
-                Method::new("play", "Start the first game with these words in its name. The shortest name wins.")
+                Method::new("play", "Start the game whose name contains this text. If several match, the one with the shortest name is used.")
                     .args(json!({"name": string}))
                     .returns(json!({"game": string})),
             )
             .method(
-                Method::new("press", "Hold buttons for a number of frames, 10 if you do not say. There are 60 in a second.")
+                Method::new("press", "Hold buttons for a number of frames (default 10). There are 60 frames per second.")
                     .args(step.clone()),
             )
             .method(
-                Method::new("steps", "Hold buttons one step after another, exact to the frame. No buttons is a wait. Steps are added after those still waiting.")
+                Method::new("steps", "Run a frame-accurate sequence of button presses. A step without buttons waits. New steps are added to the end of the queue.")
                     .args(json!({"steps": {"type": "array", "items": {"type": "object", "properties": step}}}))
                     .returns(json!({"frames": {"type": "integer"}})),
             )
-            .method(Method::new("pause", "Stop the game, or go on.").args(json!({"paused": {"type": "boolean"}})))
-            .method(Method::new("restart", "Begin the game again, with these steps from its first frame on: the same steps always give the same run.").args(json!({"steps": {"type": ["array", "null"]}})))
+            .method(Method::new("pause", "Pause or resume the game.").args(json!({"paused": {"type": "boolean"}})))
+            .method(Method::new("restart", "Reset the game and run these steps from the first frame. The same steps always produce the same result.").args(json!({"steps": {"type": ["array", "null"]}})))
             .method(
-                Method::new("shot", "Write the picture to a file, as PPM.")
+                Method::new("shot", "Save a screenshot as a PPM file.")
                     .args(json!({"path": string}))
                     .returns(json!({"path": string})),
             )
             .method(
-                Method::new("memory", "Read the working memory of the console.")
+                Method::new("memory", "Read the console's work RAM.")
                     .args(json!({"from": {"type": "integer", "minimum": 0}, "count": {"type": "integer", "minimum": 1}}))
                     .returns(json!({"bytes": {"type": "array", "items": {"type": "integer"}}, "frame": {"type": "integer"}})),
             )
             .method(
-                Method::new("status", "The game, its speed, and where the sound goes.")
+                Method::new("status", "Get the current game, its speed and the sound output.")
                     .returns_anything(),
             )
     }
@@ -775,7 +775,7 @@ impl<C: Console> Block for Emulator<C> {
             muted: false,
             output: options.output,
         });
-        // A game that was on begins with its name found, and not with noise.
+        // Select the previous game instead of starting it, to avoid unexpected sound.
         let last = state.game.take();
         let mut emulator = Self {
             dir: library::home(&options.roms),
@@ -890,7 +890,7 @@ impl<C: Console> Block for Emulator<C> {
             let what = format!("{} {}", key.action, key.key);
             self.keys.push_front((Instant::now(), what));
         }
-        // A pane that has the keyboard from the start hears of no focus.
+        // A pane that is focused from the start receives no focus event.
         if matches!(event, Event::Key(_) | Event::Mouse(_)) && self.pads.is_none() {
             self.focus = true;
             self.begin_pads(cx);
@@ -900,7 +900,7 @@ impl<C: Console> Block for Emulator<C> {
             Event::Shown(shown) => self.shown(shown, cx),
             Event::Key(key) if self.running.is_some() => self.in_game(&key, cx),
             Event::Key(key) => self.in_list(&key, cx),
-            // Else a key that was held when the pane lost the keyboard stays so.
+            // Otherwise a key held while the pane loses focus would stay pressed.
             Event::Focus(focus) => {
                 self.focus = focus;
                 self.held.clear();
@@ -938,7 +938,7 @@ impl<C: Console> Block for Emulator<C> {
             return;
         }
         if r.next + frame * 6 < now {
-            // The machine slept, or is too slow: go on from here.
+            // The machine was asleep or is too slow. Skip the missed frames.
             r.next = now;
         }
         let time = now - r.since;
@@ -973,7 +973,7 @@ impl<C: Console> Block for Emulator<C> {
         };
         let text = match &self.message {
             Some(m) => format!(" {m}"),
-            None if r.paused => " paused   space goes on   esc games".into(),
+            None if r.paused => " paused   space: resume   esc: games".into(),
             None => format!(
                 " {}  space pause  v view  o output  m -/+ {volume}  esc games",
                 C::INFO.help
@@ -992,12 +992,12 @@ impl<C: Console> Block for Emulator<C> {
     }
 }
 
-/// Runs the program as a plugin of Rex, with this console as its block.
+/// Runs the program as a Rex plugin that provides this console as a block.
 pub fn serve<C: Console>() -> io::Result<()> {
     plugin::<C>().serve()
 }
 
-/// The same, to try on [`rex_block::testing::Rex`].
+/// Returns the plugin without running it, for use with [`rex_block::testing::Rex`].
 pub fn plugin<C: Console>() -> Plugin {
     Plugin::new().block::<Emulator<C>>()
 }

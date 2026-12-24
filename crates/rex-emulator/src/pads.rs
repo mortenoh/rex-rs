@@ -1,4 +1,4 @@
-//! Game controllers. The one that was there first plays for player 1.
+//! Game controllers. The first one connected is player 1.
 
 use gilrs::{Axis, Button as On, Gamepad, Gilrs};
 
@@ -8,7 +8,7 @@ pub const UP: u16 = 1;
 pub const DOWN: u16 = 1 << 1;
 pub const LEFT: u16 = 1 << 2;
 pub const RIGHT: u16 = 1 << 3;
-/// The four on the right, by their place: X, circle, square and triangle on a
+/// The four face buttons by position: cross, circle, square and triangle on a
 /// PlayStation controller.
 pub const SOUTH: u16 = 1 << 4;
 pub const EAST: u16 = 1 << 5;
@@ -39,18 +39,18 @@ const ALL: [(On, u16); 15] = [
     (On::Mode, HOME),
 ];
 
-/// How far the stick has to go to count as the cross.
+/// How far the stick must move to count as a D-pad press.
 const FAR: f32 = 0.5;
 
 pub struct Pads {
     gilrs: Option<Gilrs>,
 }
 
-/// What made-up controllers hold in a test, if there are any.
+/// The state of the simulated controllers in tests, if there are any.
 #[cfg(test)]
 pub static MADE_UP: std::sync::Mutex<Option<[u16; 2]>> = std::sync::Mutex::new(None);
 
-/// In a test the controllers of this machine do not count.
+/// Tests ignore the controllers connected to this machine.
 fn made_up() -> Option<Option<[u16; 2]>> {
     #[cfg(test)]
     return Some(*MADE_UP.lock().unwrap());
@@ -65,7 +65,7 @@ impl Pads {
         }
     }
 
-    /// What the first two controllers hold now.
+    /// The buttons currently held on the first two controllers.
     pub fn held(&mut self) -> [u16; 2] {
         if let Some(pads) = made_up() {
             return pads.unwrap_or_default();
@@ -95,7 +95,7 @@ fn look(pad: &Gamepad<'_>) -> u16 {
     buttons.fold(stick, |all, (_, bit)| all | bit)
 }
 
-/// Up is positive.
+/// Positive is up.
 fn stick(x: f32, y: f32) -> u16 {
     [
         (y > FAR, UP),
@@ -120,9 +120,8 @@ pub fn names_of(held: u16) -> Vec<&'static str> {
     on.map(|(_, name)| *name).collect()
 }
 
-/// The buttons of the console, by their place on its own controller. One with
-/// only A and B has them at the bottom and on the left, and again on the
-/// other two.
+/// Maps controller buttons to the console's buttons by position. Consoles with only A
+/// and B get them on the bottom and left buttons, and again on the other two.
 pub fn of_console(held: u16, buttons: &[Button]) -> u32 {
     let bit = |name: &str| buttons.iter().find(|b| b.name == name).map(|b| b.bit);
     let four = bit("y").is_some();

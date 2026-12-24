@@ -1,45 +1,45 @@
 use rex_block::serde_json::{Value, json};
 
-/// What is the same for all games of a console.
+/// Properties shared by all games of a console.
 pub struct Info {
-    /// The name of the block type for Rex, such as `demo.rust.nes`.
+    /// The Rex block type, such as `demo.rust.nes`.
     pub id: &'static str,
-    /// The name for people.
+    /// The display name.
     pub name: &'static str,
-    /// The name of its folder in `~/.local/share`, where games are saved.
+    /// The folder in `~/.local/share` for battery saves.
     pub folder: &'static str,
-    /// How the files of its games end, without the dot. Zip files with one of
-    /// them inside work too.
+    /// ROM file extensions without the dot. Zip archives containing such files are
+    /// supported too.
     pub extensions: &'static [&'static str],
-    /// Pictures in a second.
+    /// Frames per second.
     pub frames: f64,
     pub buttons: &'static [Button],
-    /// Buttons that no controller can press at once, and games fall over.
+    /// Button combinations that are impossible on a real controller and can break games.
     pub never_both: &'static [u32],
-    /// Which key is which button, for the foot of the pane.
+    /// A short summary of the controls, shown at the bottom of the pane.
     pub help: &'static str,
 }
 
 pub struct Button {
-    /// For the method `press`.
+    /// The button name used by the `press` method.
     pub name: &'static str,
     pub bit: u32,
-    /// Names as Rex gives them, such as `arrow_up` and `key_x`. The emulator
-    /// itself uses escape, space, R, V, M, O, - and +.
+    /// Key names as used by Rex, such as `arrow_up` and `key_x`. Escape, Space, R, V, M,
+    /// O, - and + are reserved for the emulator block.
     pub keys: &'static [&'static str],
 }
 
-/// A picture, with three bytes for each pixel.
+/// A frame of video, with three bytes per pixel.
 pub struct Screen {
     pub width: usize,
     pub height: usize,
-    /// Width by height as a television shows it, as pixels may not be square.
+    /// The aspect ratio on a television. Pixels are not necessarily square.
     pub shape: f64,
     pub rgb: Vec<u8>,
 }
 
 impl Screen {
-    /// A black one.
+    /// Creates a black frame.
     pub fn new(width: usize, height: usize, shape: f64) -> Self {
         Self {
             width,
@@ -50,42 +50,42 @@ impl Screen {
     }
 }
 
-/// A console with a game in it.
+/// A console with a game loaded.
 pub trait Console: Sized + 'static {
     const INFO: Info;
 
-    /// The error is for the player.
+    /// Loads a game. Errors are shown to the user.
     fn load(game: &[u8]) -> Result<Self, String>;
 
-    /// Samples in a second. It changes by a little all the time, to keep the
-    /// sound in step with the picture.
+    /// Sets the sample rate. It is adjusted slightly all the time to keep sound and video
+    /// in sync.
     fn set_rate(&mut self, rate: f64);
 
-    /// Runs until the next picture is ready, with these buttons held on the two
-    /// controllers, and adds the sound of that time: left and right, -1 to 1.
+    /// Runs one frame with these buttons held on the two controllers, and appends the
+    /// stereo samples it produced, from -1 to 1.
     fn frame(&mut self, pads: [u32; 2], sound: &mut Vec<[f32; 2]>);
 
     fn screen(&self) -> Screen;
 
-    /// The memory that a battery keeps, when the game has one.
+    /// Battery-backed memory, if the game has any.
     fn battery(&self) -> Option<&[u8]> {
         None
     }
 
-    /// Puts back what `battery` gave before. It has the same length.
+    /// Restores data returned by `battery`. The length is always the same.
     fn restore(&mut self, _memory: &[u8]) {}
 
-    /// The working memory of the console, for scripts that follow a game.
+    /// The console's work RAM, for scripts that track a game's state.
     fn memory(&self) -> &[u8] {
         &[]
     }
 
-    /// The processor has given up, which a real one would do too.
+    /// Whether the CPU has halted, as a real one does after certain invalid instructions.
     fn stopped(&self) -> bool {
         false
     }
 
-    /// More for the method `status`: an object.
+    /// Extra fields for the `status` method, as a JSON object.
     fn details(&self) -> Value {
         json!({})
     }

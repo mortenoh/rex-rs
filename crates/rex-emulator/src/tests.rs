@@ -1,4 +1,4 @@
-//! The emulator as a person plays it: a toy console on the stand-in for Rex.
+//! Tests the emulator block the way a person uses it, with a minimal console.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -12,10 +12,10 @@ use rex_block::testing::{Pane, Rex};
 use crate::pads::{DOWN, EAST, HOME, MADE_UP, RIGHT, SOUTH};
 use crate::{Button, Console, Info, Screen};
 
-/// Keeps in its memory which buttons it got in the last picture.
+/// Exposes the buttons it received in the last frame through its memory.
 struct Toy {
     pads: [u8; 2],
-    /// Makes each picture another one.
+    /// Makes every frame different.
     count: u8,
 }
 
@@ -70,7 +70,7 @@ impl Console for Toy {
     }
 }
 
-/// One test at a time: they share the made-up controllers.
+/// Tests run one at a time because they share the simulated controllers.
 struct Test {
     rex: Rex,
     dir: PathBuf,
@@ -121,7 +121,7 @@ fn plays(pane: &Pane, game: &str) {
     pane.wait(|p| status(p)["game"] == game && frames(p) > 2);
 }
 
-/// Waits until the game itself gets these buttons.
+/// Waits until the game receives exactly these buttons.
 fn gets(pane: &Pane, player_1: u8, player_2: u8) {
     pane.wait(|p| {
         let memory = p.call("memory", json!({"from": 0, "count": 2}));
@@ -142,10 +142,10 @@ fn a_game_is_found_and_played_with_the_keyboard() {
     pane.hold("x");
     pane.hold("arrow_right");
     gets(&pane, A | TO_THE_RIGHT, 0);
-    // It stays down for as long as a person holds it.
+    // The button stays pressed for as long as the key is held.
     sleep(Duration::from_millis(400));
     gets(&pane, A | TO_THE_RIGHT, 0);
-    // No controller can do this, and games fall over.
+    // Impossible on a real controller, and it breaks games.
     pane.hold("arrow_left");
     gets(&pane, A, 0);
     for key in ["x", "arrow_left", "arrow_right"] {
@@ -191,7 +191,7 @@ fn a_controller_works_in_the_list_and_in_the_game() {
     sleep(Duration::from_millis(100));
     hold([SOUTH, 0]);
     plays(&pane, "Bee");
-    // The press that chose the game is not one in the game.
+    // The button press that started the game must not reach the game.
     gets(&pane, 0, 0);
     hold([0, 0]);
     sleep(Duration::from_millis(100));
@@ -200,7 +200,7 @@ fn a_controller_works_in_the_list_and_in_the_game() {
     pane.hold("z");
     gets(&pane, TO_THE_RIGHT | A | B, A);
     pane.release("z");
-    // It belongs to the pane with the keyboard.
+    // Only the focused pane receives controller input.
     pane.focus(false);
     gets(&pane, 0, 0);
     pane.focus(true);
@@ -230,7 +230,7 @@ fn a_closed_pane_is_silent_and_goes_on_when_it_is_back() {
         pane.wait(|p| frames(p) > before + 10);
         assert!(frames(&pane) < before + 120, "it ran on in secret");
     }
-    // One that a person has paused stays so.
+    // A game paused by the user stays paused.
     pane.key("space");
     pane.wait_for("paused");
     pane.close();

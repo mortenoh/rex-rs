@@ -1,4 +1,4 @@
-//! Keys, options, a method with an action, and state that survives restarts.
+//! Demonstrates keyboard input, options, a method with an action, and saved state.
 
 use rex_block::ratatui::buffer::Buffer;
 use rex_block::ratatui::style::Stylize;

@@ -1,14 +1,13 @@
-//! What a block type is called and what it offers, in the form that
-//! `block_creator.list` asks for.
+//! Describes a block type in the format expected by `block_creator.list`.
 
 use serde_json::{Map, Value, json};
 
-/// The method and the event that the library adds to every block.
+/// The method and event that the library adds to every block.
 pub const SCREEN: &str = "screen";
 pub const CHANGED: &str = "changed";
 
-/// Server 1.1 gives every block that it draws the methods of a terminal, and
-/// refuses a block type that has one of the same name.
+/// Rex 1.1 gives every block it draws the methods of a terminal, and rejects block
+/// types that define a method with the same name.
 const TERMINAL: [&str; 23] = [
     "blob_read",
     "clear",
@@ -58,8 +57,8 @@ pub struct Method {
 }
 
 impl Spec {
-    /// `creator` names the block type, such as `com.example.counter`. Blocks
-    /// are made from the flavor `CREATOR.default`.
+    /// `creator` identifies the block type, such as `com.example.counter`. Users
+    /// create blocks from its default flavor, `CREATOR.default`.
     pub fn new(creator: &str, title: &str, description: &str) -> Self {
         Self {
             creator: creator.into(),
@@ -74,15 +73,15 @@ impl Spec {
         }
     }
 
-    /// Asks for an event also when a key is let go, as games need. Whether one
-    /// comes depends on the app: `rex send-key` sends none.
+    /// Requests key release events, which games need. Whether they arrive depends on
+    /// the client: `rex send-key` does not send any.
     pub fn releases(mut self) -> Self {
         self.releases = true;
         self
     }
 
-    /// Asks for clicks and the wheel. The app then cannot select text in the
-    /// block without a modifier key.
+    /// Requests mouse clicks and scrolling. Users then need a modifier key to select
+    /// text in the block.
     pub fn mouse(mut self) -> Self {
         self.mouse = true;
         self
@@ -92,9 +91,9 @@ impl Spec {
         self.mouse
     }
 
-    /// Asks for [`Event::Shown`](crate::Event::Shown) also when a person closes
-    /// the pane, and when they undo that. A block that makes a sound wants it.
-    /// It costs one more program, `rex events`, while such a block is there.
+    /// Sends [`Event::Shown`](crate::Event::Shown) also when the user closes the pane
+    /// or undoes the close. Use it for blocks that play sound. While such a block is
+    /// open, the library runs one extra process, `rex events`.
     pub fn closing(mut self) -> Self {
         self.closing = true;
         self
@@ -108,8 +107,8 @@ impl Spec {
         self.releases
     }
 
-    /// The JSON Schema properties of the options. Rex 1.0.1 shows them and
-    /// does not check them; `Block::Options` does the checking.
+    /// JSON Schema properties for the options. Rex 1.0.1 displays them but does not
+    /// validate against them; `Block::Options` does the validation.
     pub fn options(mut self, properties: Value) -> Self {
         self.options = object(properties);
         self
@@ -141,8 +140,8 @@ impl Spec {
         name == CHANGED || self.events.contains_key(name)
     }
 
-    /// Rex 1.0.1 loads a creator with a bad name, and then fails to make or
-    /// restore any session. So a bad name has to stop here.
+    /// Rex 1.0.1 accepts a creator with an invalid name, but can then no longer create
+    /// or restore any session. Invalid names must therefore be rejected here.
     pub fn check(&self) -> Result<(), String> {
         let name = &self.creator;
         let ok = |label: &str| {
@@ -183,9 +182,8 @@ impl Spec {
         Ok(())
     }
 
-    /// Server 1.1 puts the creator's name before the flavor's itself, wants to
-    /// know that the block draws like a terminal program, and gets no
-    /// `changed`.
+    /// Rex 1.1 adds the creator's name to the flavor's name by itself, needs to know
+    /// that the block draws like a terminal program, and does not use `changed`.
     pub(crate) fn for_pipes(&self) -> Value {
         let mut v = self.to_json();
         if let Some(flavor) = v["flavors"][0].as_object_mut() {
@@ -255,15 +253,15 @@ impl Method {
         self
     }
 
-    /// For a result that has its shape from elsewhere, or has too many fields.
+    /// For results whose format is defined elsewhere or has too many fields to list.
     pub fn returns_anything(mut self) -> Self {
         self.result = json!({"type": "object"});
         self
     }
 
-    /// Something a person can choose, such as in the command palette. It calls
-    /// the method with `args`, which are fixed. Rex leaves out an action that
-    /// has the method's own name and also has `args`.
+    /// An action that users can run, for example from the command palette. It calls
+    /// the method with the fixed arguments in `args`. Rex hides an action that has the
+    /// same name as its method and also sets `args`.
     pub fn action(mut self, name: &str, title: &str, args: Value) -> Self {
         let mut action = json!({"name": name, "title": title});
         if !args.is_null() {

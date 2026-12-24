@@ -1,4 +1,4 @@
-//! The least a block can be: a name, and something to draw.
+//! A minimal block that only draws text.
 
 use rex_block::ratatui::buffer::Buffer;
 use rex_block::ratatui::style::Stylize;

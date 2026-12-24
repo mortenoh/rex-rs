@@ -1,7 +1,7 @@
-//! Which blocks are in a window. A pane that a person closes leaves its window,
-//! and Rex keeps the block and its open terminal for some minutes, for "Undo
-//! Close". The block hears nothing of that, so this asks, each time that Rex
-//! tells its clients of a new layout. Seen on 1.1.0-preview.2.
+//! Tracks which blocks are in a window. When the user closes a pane, Rex removes it
+//! from its window but keeps the block and its terminal alive for a few minutes for
+//! "Undo Close". The block is not notified, so this module queries Rex after every
+//! layout change. Based on 1.1.0-preview.2.
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
@@ -24,7 +24,7 @@ struct Running {
     over: bool,
 }
 
-/// Ends the program that listens when it goes away.
+/// Stops the event listener process on drop.
 pub struct Watch(Arc<Mutex<Running>>);
 
 impl Drop for Watch {
@@ -40,8 +40,8 @@ impl Drop for Watch {
     }
 }
 
-/// Calls `tell` with the blocks that are in a window, now and after each
-/// change, until that returns false.
+/// Calls `tell` with the blocks that are in a window, first immediately and then
+/// after each change, until it returns false.
 pub fn watch(tell: impl Fn(HashSet<String>) -> bool + Send + 'static) -> Option<Watch> {
     let rex = server()?;
     let running = Arc::new(Mutex::new(Running::default()));
@@ -58,7 +58,7 @@ pub fn watch(tell: impl Fn(HashSet<String>) -> bool + Send + 'static) -> Option<
     Some(watch)
 }
 
-/// The server is the parent of its plugins, and also the program `rex`.
+/// Plugins are started by the server, which is the same executable as `rex`.
 fn server() -> Option<PathBuf> {
     let parent = parent_id().to_string();
     let linux = std::fs::read_link(format!("/proc/{parent}/exe")).ok();
@@ -82,7 +82,7 @@ fn rex(rex: &PathBuf, args: &[&str]) -> Command {
     command
 }
 
-/// False when it is time to end.
+/// Returns false when it is time to exit.
 fn listen(program: &PathBuf, running: &Mutex<Running>, look: &impl Fn() -> bool) -> bool {
     let (say, hear) = channel();
     {
@@ -114,7 +114,7 @@ fn listen(program: &PathBuf, running: &Mutex<Running>, look: &impl Fn() -> bool)
             }
         });
     }
-    // Something may have moved before the program began to listen.
+    // The layout may have changed before the listener started.
     let mut settled = false;
     loop {
         if !look() {
@@ -141,8 +141,8 @@ fn listen(program: &PathBuf, running: &Mutex<Running>, look: &impl Fn() -> bool)
     !running.over
 }
 
-/// Not each event: looking makes some of its own, as a client that comes and
-/// goes.
+/// Ignores some events, because our own queries cause events as clients connect and
+/// disconnect.
 fn moves(line: &str) -> bool {
     line.contains(r#""session_view_changed""#)
         || (line.starts_with(r#"{"type":"session_"#)
@@ -160,7 +160,7 @@ fn placed(program: &PathBuf) -> Option<HashSet<String>> {
     Some(in_windows(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// `--json` works only for one session, and a block can move to another.
+/// `--json` is limited to one session, and a block can move to another.
 fn in_windows(table: &str) -> HashSet<String> {
     table
         .lines()

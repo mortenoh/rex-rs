@@ -7,22 +7,22 @@ use serde_json::Value;
 
 use crate::{Error, Event, Picture, Room, Spec, log};
 
-/// One block type. A value of the type is one block.
+/// A block type. Each value is one open block.
 ///
-/// Calls come one at a time, and a slow one holds up every block of the
-/// program, so do long work in a thread and look at its result in `wake`.
+/// The library calls a program's blocks one at a time, so a slow call delays all
+/// of them. Do long-running work in a thread and pick up the result in `wake`.
 pub trait Block: Sized + 'static {
-    /// What a caller may choose when it makes a block. Put
-    /// `#[serde(deny_unknown_fields)]` on it, because Rex 1.0.1 does not
-    /// compare options with the schema.
+    /// Options passed in when a block is created. Add
+    /// `#[serde(deny_unknown_fields)]`, because Rex 1.0.1 does not validate options
+    /// against the schema.
     type Options: DeserializeOwned;
 
-    /// What has to survive a restart of the program or of the server.
+    /// State that is saved across restarts of the program or the server.
     type State: Serialize + DeserializeOwned;
 
     fn spec() -> Spec;
 
-    /// Makes a new block, or one that was there before if `saved` is set.
+    /// Creates a block, or restores an earlier one if `saved` is set.
     fn new(
         options: Self::Options,
         saved: Option<Self::State>,
@@ -33,8 +33,8 @@ pub trait Block: Sized + 'static {
 
     fn draw(&self, buffer: &mut Buffer);
 
-    /// Real pixels behind the text, from Server 1.1 on. Older servers and the
-    /// method `screen` show only what [`Block::draw`] draws.
+    /// Pixel graphics drawn behind the text. Requires Rex 1.1. Older servers and the
+    /// `screen` method show only the output of [`Block::draw`].
     fn picture(&self, _room: Room) -> Option<Picture> {
         None
     }
@@ -45,11 +45,11 @@ pub trait Block: Sized + 'static {
 
     fn event(&mut self, _event: Event, _cx: &mut Cx<'_>) {}
 
-    /// Runs once after the time given to [`Cx::wake_in`].
+    /// Called once after the delay passed to [`Cx::wake_in`].
     fn wake(&mut self, _cx: &mut Cx<'_>) {}
 }
 
-/// What a block can ask for while it handles something.
+/// Lets a block request redraws, timers and events while it handles a call.
 pub struct Cx<'a> {
     pub(crate) id: &'a str,
     pub(crate) session: &'a str,
@@ -80,24 +80,23 @@ impl<'a> Cx<'a> {
         self.session
     }
 
-    /// Says that the block looks different now. Server 1.1 gets a new drawing,
-    /// 1.0 the event `changed`.
+    /// Requests a redraw. On Rex 1.0 this emits a `changed` event instead.
     pub fn redraw(&mut self) {
         self.asked.redraw = true;
     }
 
-    /// Calls [`Block::wake`] once. A second call replaces the first.
+    /// Schedules one call to [`Block::wake`], replacing any earlier schedule.
     pub fn wake_in(&mut self, time: Duration) {
         self.asked.wake = Some(time);
     }
 
-    /// Sends an event that the [`Spec`] declares.
+    /// Emits an event declared in the [`Spec`].
     pub fn emit(&mut self, name: &str, payload: Value) {
         self.asked.events.push((name.into(), payload));
     }
 
-    /// Writes to the file named by `REX_BLOCK_LOG`. Rex sends the standard
-    /// output and error of a plugin to `/dev/null`.
+    /// Writes a line to the file named by `REX_BLOCK_LOG`. Rex discards a plugin's
+    /// standard output and standard error.
     pub fn log(&self, message: &str) {
         log::line(&format!("{} {message}", self.id));
     }

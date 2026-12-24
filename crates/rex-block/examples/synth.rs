@@ -1,6 +1,6 @@
-//! Sound, and a picture in real pixels: keys play notes, and an oscilloscope
-//! shows the wave. Rex has no sound for blocks, so a player of the system plays
-//! each note, on the machine where the server runs.
+//! A small synthesizer with sound and pixel graphics: keys play notes, and an
+//! oscilloscope shows the waveform. Notes are played by a system audio player on the
+//! machine that runs the server.
 
 use std::f32::consts::TAU;
 use std::path::PathBuf;
@@ -21,9 +21,9 @@ const RATE: u32 = 44_100;
 const SECONDS: f32 = 0.9;
 const VOICES: usize = 8;
 const FRAME: Duration = Duration::from_millis(40);
-/// How much of the wave the oscilloscope shows.
+/// The length of the waveform shown in the oscilloscope.
 const WINDOW: f32 = 0.02;
-/// The keys of a piano on the middle rows of a keyboard, from C.
+/// Piano keys on the middle rows of the keyboard, starting at C.
 const KEYS: &str = "awsedftgyhujk";
 const NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -32,7 +32,7 @@ const NAMES: [&str; 12] = [
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Options {
-    /// Runs the player at volume 0, for tests.
+    /// Runs the audio player at volume 0, for tests.
     mute: bool,
 }
 
@@ -82,7 +82,7 @@ impl Wave {
         match self {
             Self::Sine => (t * TAU).sin(),
             Self::Triangle => 1.0 - 4.0 * (t - 0.5).abs(),
-            // Louder to the ear than the others, so less of them.
+            // These sound louder than the others, so lower their volume.
             Self::Square => 0.5 * if t < 0.5 { 1.0 } else { -1.0 },
             Self::Saw => 0.5 * (2.0 * t - 1.0),
         }
@@ -110,7 +110,7 @@ fn name(note: u8) -> String {
     )
 }
 
-/// A note at one moment: it starts softly, to not click, and dies away.
+/// One sample of a note, with a soft attack to avoid clicks and a gradual decay.
 fn sample(note: u8, wave: Wave, t: f32) -> f32 {
     if !(0.0..SECONDS).contains(&t) {
         return 0.0;
@@ -141,7 +141,7 @@ fn wav(note: u8, wave: Wave) -> Vec<u8> {
     out
 }
 
-/// `afplay` is a part of macOS, `pw-play` of PipeWire on Linux.
+/// `afplay` is included in macOS; `pw-play` is part of PipeWire on Linux.
 fn player(file: &PathBuf, volume: f32) -> io::Result<Child> {
     let mut command = if cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/afplay");
@@ -195,7 +195,7 @@ impl Synth {
         Ok(())
     }
 
-    /// Takes away the players that are done.
+    /// Removes audio players that have finished.
     fn tidy(&mut self) {
         let (finished, problem) = (&mut self.finished, &mut self.problem);
         self.voices.retain_mut(|v| match v.player.try_wait() {
@@ -366,7 +366,7 @@ impl Block for Synth {
         let area = Self::scope(Rect::new(0, 0, room.columns, room.rows));
         let width = u32::from(area.width) * u32::from(room.cell_width);
         let height = u32::from(area.height) * u32::from(room.cell_height);
-        // Enough for a line, and few bytes for a large pane.
+        // Enough detail for a line while keeping the data small in large panes.
         let shrink = width.div_ceil(960).max(height.div_ceil(480)).max(1);
         let (width, height) = (width / shrink, height / shrink);
         if width < 2 || height < 8 {
@@ -387,7 +387,7 @@ impl Block for Synth {
                 .voices
                 .iter()
                 .map(|v| {
-                    // Whole turns only, so that the wave stands still.
+                    // Use whole periods so the waveform stands still.
                     let turn = 1.0 / hertz(v.note);
                     let t = (v.began.elapsed().as_secs_f32() / turn).floor() * turn;
                     sample(v.note, v.wave, t + into)

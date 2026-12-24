@@ -1,4 +1,4 @@
-//! A timer: the block asks to be woken at the start of the next second.
+//! Demonstrates a timer: the block wakes up at the start of every second.
 
 use std::time::Duration;
 

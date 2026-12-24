@@ -1,17 +1,19 @@
 # rex-rs
 
-Rust for the [Rex](https://www.superlogical.com/rex) terminal. Unofficial: it is not
-made or supported by the makers of Rex.
+Rust libraries for building custom blocks for the
+[Rex](https://www.superlogical.com/rex) terminal.
 
-| Crate | What |
+This is an unofficial project. It is not made or supported by the makers of Rex.
+
+| Crate | Description |
 |---|---|
-| [`rex-block`](crates/rex-block/README.md) | Write block types for Rex |
-| [`rex-audio`](crates/rex-audio/README.md) | Sound, for games and all else |
-| [`rex-emulator`](crates/rex-emulator/README.md) | What emulators that are blocks have in common |
+| [`rex-block`](crates/rex-block/README.md) | Build custom blocks, and test them without a Rex server |
+| [`rex-audio`](crates/rex-audio/README.md) | Play sound from a block |
+| [`rex-emulator`](crates/rex-emulator/README.md) | Shared code for running console emulators as Rex blocks |
 
-`cargo test --workspace` runs the tests. On Linux, sound needs the development files
-of ALSA (`libasound2-dev` on Debian).
+Run the tests with `cargo test --workspace`. On Linux, install the ALSA and udev
+development packages first (`libasound2-dev` and `libudev-dev` on Debian).
 
 ## License
 
-MIT or Apache-2.0, as you choose.
+Licensed under either MIT or Apache-2.0, at your option.

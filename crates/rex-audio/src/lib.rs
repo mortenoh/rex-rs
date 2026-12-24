@@ -1,4 +1,4 @@
-//! A stream of samples to one of the machine's sound devices.
+//! Streams samples to one of the machine's sound output devices.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -11,23 +11,23 @@ struct Shared {
     queue: VecDeque<[f32; 2]>,
     last: [f32; 2],
     played: u64,
-    /// The loudest value given to the device since the last look.
+    /// The peak level sent to the device since it was last read.
     peak: f32,
     problem: Option<String>,
-    /// How many samples it waited for while there was sound.
+    /// The number of samples missing during playback.
     missed: u64,
     gaps: u64,
-    /// Waits until so many samples are there, at the start and after a gap.
+    /// Playback starts, or resumes after a gap, once this many samples are queued.
     cushion: usize,
     filling: bool,
 }
 
-/// In seconds. A program that is late by less than this is not heard.
+/// Buffer length in seconds. Delays shorter than this are inaudible.
 const CUSHION: f64 = 0.08;
 
 pub struct Audio {
     shared: Arc<Mutex<Shared>>,
-    /// The sound ends when this is dropped.
+    /// Playback stops when this is dropped.
     _stream: Stream,
     pub device: String,
     pub rate: f64,
@@ -49,7 +49,7 @@ pub fn devices() -> Vec<String> {
 }
 
 impl Audio {
-    /// Uses the system's own choice when the device is not there.
+    /// Opens the named device, or the system default if it is not available.
     pub fn open(wanted: Option<&str>) -> Result<Self, String> {
         let host = cpal::default_host();
         let found = wanted.and_then(|w| host.output_devices().ok()?.find(|d| name(d) == w));
@@ -86,17 +86,18 @@ impl Audio {
         })
     }
 
-    /// How many samples should wait, for a program that makes them as it goes.
+    /// The recommended number of queued samples for programs that generate sound in
+    /// real time.
     pub fn cushion(&self) -> usize {
         lock(&self.shared).cushion
     }
 
-    /// How many samples wait to be played.
+    /// The number of samples waiting to be played.
     pub fn waiting(&self) -> usize {
         lock(&self.shared).queue.len()
     }
 
-    /// Samples beyond a quarter of a second are left out, to not fall behind.
+    /// Queues samples. Anything beyond a quarter of a second is dropped to limit delay.
     pub fn push(&self, samples: impl Iterator<Item = [f32; 2]>) {
         let most = (self.rate / 4.0) as usize;
         let mut s = lock(&self.shared);
@@ -104,12 +105,12 @@ impl Audio {
         s.queue.extend(samples.take(room));
     }
 
-    /// Lets a person hear that this is the right device.
+    /// Plays a short beep, so the user can tell whether this is the right device.
     pub fn beep(&self, volume: f32) {
         self.tone(880.0, 0.2, volume);
     }
 
-    /// A tone that fades away.
+    /// A tone that fades out.
     pub fn tone(&self, hertz: f32, seconds: f32, volume: f32) {
         let count = (self.rate as f32 * seconds) as usize;
         let rate = self.rate as f32;
@@ -122,7 +123,7 @@ impl Audio {
         }));
     }
 
-    /// The loudest value that the device took since the last call.
+    /// The peak level sent to the device since the last call.
     pub fn peak(&self) -> f32 {
         std::mem::take(&mut lock(&self.shared).peak)
     }
@@ -131,7 +132,7 @@ impl Audio {
         lock(&self.shared).played
     }
 
-    /// How often the sound ran out, and the samples that were missing.
+    /// The number of times playback ran out of samples, and how many were missing.
     pub fn gaps(&self) -> (u64, u64) {
         let s = lock(&self.shared);
         (s.gaps, s.missed)
@@ -142,7 +143,7 @@ impl Audio {
     }
 }
 
-/// The first two channels are left and right. A device with one gets both.
+/// Writes to the first two channels, left and right. Mono devices get a mix of both.
 fn fill(s: &mut Shared, out: &mut [f32], channels: usize) {
     s.filling &= s.queue.len() < s.cushion;
     for frame in out.chunks_mut(channels.max(1)) {
@@ -151,13 +152,13 @@ fn fill(s: &mut Shared, out: &mut [f32], channels: usize) {
             s.last = v;
             s.played += 1;
         } else {
-            // Fades out where there is nothing, and does not click.
+            // Fade out when no samples are left, to avoid a click.
             s.last = s.last.map(|v| v * 0.995);
             if s.played > 0 {
                 s.missed += 1;
                 s.gaps += u64::from(!s.filling);
             }
-            // One pause is less bad than many short ones.
+            // One longer pause sounds better than many short ones.
             s.filling = true;
         }
         let [left, right] = s.last;

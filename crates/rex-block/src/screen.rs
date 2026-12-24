@@ -1,4 +1,4 @@
-//! A drawn buffer as lines of text.
+//! Converts a drawn buffer to lines of text.
 
 use std::fmt::Write;
 
@@ -15,8 +15,8 @@ pub fn text(buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
-/// Each line sets its own colors and ends with a reset, so any line can be
-/// written alone.
+/// Each line sets its own colors and ends with a reset, so lines can be written
+/// independently.
 pub fn ansi(buffer: &Buffer) -> Vec<String> {
     rows(buffer)
         .map(|row| {
@@ -36,7 +36,7 @@ pub fn ansi(buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
-/// The cells of each row, without the empty ones behind a wide character.
+/// The cells of each row, skipping the empty cell after a wide character.
 fn rows(buffer: &Buffer) -> impl Iterator<Item = Vec<&Cell>> {
     let width = usize::from(buffer.area.width).max(1);
     buffer.content.chunks(width).map(|row| {

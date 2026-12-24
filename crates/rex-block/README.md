@@ -1,15 +1,14 @@
 # rex-block
 
-Write block types for the [Rex](https://www.superlogical.com/rex) terminal server in Rust.
+Build custom blocks for the [Rex](https://www.superlogical.com/rex) terminal in Rust.
 
 This is an unofficial library. It is not made or supported by the makers of Rex.
 
-**It can break with any version of Rex.** Rex 1.1 is a preview, and its protocol
-for plugins is not documented: what this library does was found by watching the
-messages between a server and its plugins. It was tried on 1.1.0-preview.2, on
-macOS.
+**Any Rex update may break it.** Rex 1.1 is a preview and its plugin protocol is
+undocumented. This library is based on the messages observed between a server and its
+plugins, and has been tested with 1.1.0-preview.2 on macOS.
 
-## A block
+## Example
 
 ```rust,no_run
 use rex_block::ratatui::buffer::Buffer;
@@ -21,8 +20,8 @@ use rex_block::{Block, Cx, Error, Plugin, Spec};
 struct Hello;
 
 impl Block for Hello {
-    type Options = Value; // what a caller may choose
-    type State = (); // what survives a restart
+    type Options = Value; // options chosen when the block is created
+    type State = (); // saved across restarts
 
     fn spec() -> Spec {
         Spec::new("demo.rust.hello", "Hello", "Says hello from Rust.")
@@ -44,13 +43,13 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-A block draws into a [ratatui](https://ratatui.rs) buffer, so every ratatui widget
-works. Add `call` for methods, `event` for keys, `wake` with `cx.wake_in(...)` for
-a timer, and `picture` for real pixels.
+Blocks draw into a [ratatui](https://ratatui.rs) buffer, so you can use any ratatui
+widget. Implement `call` to add methods, `event` to handle input, `wake` together with
+`cx.wake_in(...)` for timers, and `picture` to draw real pixels.
 
 ## Run it
 
-Build the program, and name it with its whole path in `~/.config/rex/init.lua`:
+Build the program and add it to `~/.config/rex/init.lua` with its full path:
 
 ```lua
 rex.plugin({ name = "demo.hello", command = { "/path/to/target/release/examples/hello" } })
@@ -63,23 +62,23 @@ rex config reload
 rex block new demo.rust.hello.default
 ```
 
-| Example | Shows |
+| Example | Demonstrates |
 | --- | --- |
-| `hello` | The least a block can be |
-| `counter` | Options, state, keys, methods and an action |
+| `hello` | A minimal block |
+| `counter` | Options, saved state, keyboard input, methods and an action |
 | `clock` | A timer |
-| `runs` | Events from the session |
-| `synth` | Sound, and a picture in pixels |
+| `runs` | Events from other panes in the session |
+| `synth` | Sound and pixel graphics |
 
 Sound plays on the machine where the server runs.
 
-To see every message, set `REX_BLOCK_LOG` to the name of a file. It can hold what
-you type into the block.
+Set `REX_BLOCK_LOG` to a file name to log every message. The log may include text
+typed into the block.
 
-## Test it
+## Testing
 
-`rex_block::testing` is a stand-in for Rex. A test opens a pane, types, clicks,
-closes it and reads the screen, and no server is needed:
+`rex_block::testing` simulates a Rex server. Tests can open a pane, type, click, close
+the pane and read the screen without a real server:
 
 ```rust,ignore
 let rex = Rex::start(Plugin::new().block::<Counter>());
@@ -90,8 +89,8 @@ rex.restart();
 pane.wait_for("4");
 ```
 
-It speaks the protocol as it was seen, so try a block in Rex too.
+The simulation covers only the observed protocol, so try your block in Rex as well.
 
 ## License
 
-MIT or Apache-2.0, as you choose.
+Licensed under either MIT or Apache-2.0, at your option.

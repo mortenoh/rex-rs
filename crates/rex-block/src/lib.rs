@@ -1,9 +1,9 @@
-//! Block types for the Rex terminal server, written in Rust.
+//! Build custom blocks for the Rex terminal in Rust.
 //!
-//! A program that uses this crate is a block plugin: the server starts it,
-//! asks which block types it has, and sends it their calls and events. See
-//! `examples/hello.rs` for the least a block can be, and the README for the
-//! protocol and for what each version of Rex can do with a block.
+//! A program that uses this crate is a Rex block plugin. The server starts it, asks
+//! which block types it provides, and sends it method calls and events. See
+//! `examples/hello.rs` for a minimal block, and the README for how to run and test
+//! your own.
 
 mod block;
 mod error;

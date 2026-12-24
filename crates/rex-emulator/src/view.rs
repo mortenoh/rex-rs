@@ -1,4 +1,4 @@
-//! The picture of the console in a pane: in pixels, in half blocks, in letters.
+//! Draws the console's screen in a pane as pixels, half blocks or text characters.
 
 use rex_block::ratatui::buffer::Buffer;
 use rex_block::ratatui::layout::Rect;
@@ -29,7 +29,7 @@ impl View {
     }
 }
 
-/// The largest place in the middle with this shape, width by height.
+/// The largest centered area with the given aspect ratio.
 fn place(shape: f64, area: Rect, cell: (u16, u16)) -> Rect {
     let (cw, ch) = (f64::from(cell.0.max(1)), f64::from(cell.1.max(1)));
     let (w, h) = (f64::from(area.width) * cw, f64::from(area.height) * ch);
@@ -55,7 +55,7 @@ pub fn picture(screen: Screen, area: Rect, room: Room) -> Picture {
     p
 }
 
-/// The mean color of a part of the screen, for a cell or for half of one.
+/// The average color of the part of the screen covered by a cell or half a cell.
 fn mean(screen: &Screen, x: usize, y: usize, columns: usize, rows: usize) -> [u8; 3] {
     let (width, height) = (screen.width, screen.height);
     let (left, right) = (x * width / columns, ((x + 1) * width).div_ceil(columns));

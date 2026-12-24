@@ -1,4 +1,4 @@
-//! The messages on the control connection, `rex.control.v1`.
+//! Messages on the control connection, `rex.control.v1`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,7 +63,7 @@ pub enum Reply {
     Error(Error),
 }
 
-/// What a plugin may say without being asked.
+/// Messages that a plugin can send without a request.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum Notice {

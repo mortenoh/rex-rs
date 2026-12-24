@@ -1,4 +1,4 @@
-//! The games in a folder and in the folders below it.
+//! Finds and loads the games in a folder and its subfolders.
 
 use std::env;
 use std::ffi::OsStr;
@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// More than any cartridge, so that a wrong file does not fill the memory.
+/// Larger than any cartridge. Prevents loading huge files by mistake.
 const MAX_SIZE: u64 = 64 << 20;
 
 pub struct Game {
@@ -14,7 +14,8 @@ pub struct Game {
     pub path: PathBuf,
 }
 
-/// `dir` may also be one game. Sorted by name. Links are not followed, as they may go in circles.
+/// Lists games sorted by name. `dir` can also be a single game. Symbolic links are not
+/// followed, because they can form loops.
 pub fn find(dir: &Path, extensions: &[&str]) -> Result<Vec<Game>, String> {
     if dir.is_file() {
         let name = dir.file_stem().unwrap_or_default();
@@ -61,7 +62,7 @@ fn is(path: &Path, extensions: &[&str]) -> bool {
         .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// The bytes of a game, also out of a zip file.
+/// Reads a game, unpacking it first if it is zipped.
 pub fn load(path: &Path, extensions: &[&str]) -> Result<Vec<u8>, String> {
     let text = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let file = File::open(path).map_err(|e| text(&e))?;
@@ -100,7 +101,7 @@ pub fn home(path: &str) -> PathBuf {
     }
 }
 
-/// Where the battery of a cartridge keeps its memory.
+/// The location of a game's battery save.
 pub fn save_file(folder: &str, game: &str) -> PathBuf {
     let dir = env::var_os("REX_EMULATOR_SAVES").map_or_else(
         || home(&format!("~/.local/share/{folder}/saves")),
@@ -109,7 +110,7 @@ pub fn save_file(folder: &str, game: &str) -> PathBuf {
     dir.join(format!("{}.sav", game.replace('/', "-")))
 }
 
-/// Leaves the old file as it was if the write fails half way.
+/// Leaves the old file intact if writing fails.
 pub fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
