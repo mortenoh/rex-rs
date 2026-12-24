@@ -21,6 +21,7 @@
 
 mod console;
 mod emulator;
+pub mod film;
 pub mod learn;
 pub mod library;
 mod pads;
