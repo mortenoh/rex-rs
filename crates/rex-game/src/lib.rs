@@ -10,7 +10,7 @@ pub mod view;
 
 pub use controllers::Controllers;
 pub use held::Held;
-pub use mouse::Capture;
+pub use mouse::{Around, Capture};
 pub use pace::Pace;
 pub use pads::{Pad, Pads};
 pub use rex_audio::Sound;

@@ -1,9 +1,14 @@
 //! Captures the mouse, for games in which it turns the view.
 //!
 //! A terminal only reports which cell the pointer is over. This asks the system instead:
-//! it reads how far the pointer has moved and puts it back. That works only if the block
-//! runs on the machine that the user sits at, and so far only on macOS.
+//! it reads how far the pointer has moved, and moves it to the other side of the pane when
+//! it is about to leave. That works only if the block runs on the machine that the user
+//! sits at, and so far only on macOS.
+//!
+//! macOS ignores the mouse for a quarter of a second after a program has moved the
+//! pointer, so that has to happen as rarely as possible.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -19,11 +24,40 @@ const PATIENCE: Duration = Duration::from_millis(4);
 /// Movements reach the block within this time after the pointer has moved.
 const APART: Duration = Duration::from_secs(1);
 
+/// How long the system ignores the mouse after the pointer was moved.
+const PAUSE: Duration = Duration::from_millis(250);
+/// The pointer turns back this far from the edge of the pane, in points of the screen.
+const MARGIN: f64 = 16.0;
+/// A movement that has lasted this long is assumed to go on during the pause.
+const STEADY: Duration = Duration::from_millis(100);
+
 type Point = [f64; 2];
+
+/// How far the pointer may move from where it is, in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Around {
+    pub left: f64,
+    pub right: f64,
+    pub up: f64,
+    pub down: f64,
+}
+
+impl Around {
+    fn scaled(self, by: f64) -> Self {
+        Self {
+            left: self.left * by,
+            right: self.right * by,
+            up: self.up * by,
+            down: self.down * by,
+        }
+    }
+}
 
 /// The pointer of the system, or a pretended one in tests.
 trait Pointer: Send + Sync {
     fn place(&self) -> Option<Point>;
+    /// Pixels per point at this place, which is 2 on Retina screens.
+    fn scale(&self, at: Point) -> f64;
     /// Moves the pointer. Returns false if the system does not allow it.
     fn put(&self, to: Point) -> bool;
     /// The windows on the screen, the front one first.
@@ -100,8 +134,9 @@ impl Capture {
         self.held.is_some()
     }
 
-    /// Captures the mouse, if that is possible.
-    pub fn take(&mut self) {
+    /// Captures the mouse, if that is possible. The pointer then stays within this area, so
+    /// that clicks still reach the pane.
+    pub fn take(&mut self, around: Around) {
         if self.held.is_some() || !self.here {
             return;
         }
@@ -111,7 +146,8 @@ impl Capture {
             let (look, looks) = channel();
             let (tell, moves) = channel();
             let pointer = pointer.clone();
-            thread::spawn(move || hold(&*pointer, at, &looks, &tell));
+            let track = Track::new(at, around.scaled(1.0 / pointer.scale(at)), Instant::now());
+            thread::spawn(move || hold(&*pointer, track, &looks, &tell));
             self.held = Some(Held {
                 look,
                 moves,
@@ -147,8 +183,13 @@ impl Capture {
     }
 }
 
-/// Reads the pointer and puts it back whenever asked to.
-fn hold(pointer: &dyn Pointer, at: Point, looks: &Receiver<()>, tell: &Sender<Option<Point>>) {
+/// Reads the pointer whenever asked to, and keeps it in the pane.
+fn hold(
+    pointer: &dyn Pointer,
+    mut track: Track,
+    looks: &Receiver<()>,
+    tell: &Sender<Option<Point>>,
+) {
     let mut cover = Cover::new(pointer.windows());
     let mut looked = Instant::now();
     while looks.recv().is_ok() {
@@ -159,12 +200,146 @@ fn hold(pointer: &dyn Pointer, at: Point, looks: &Receiver<()>, tell: &Sender<Op
             }
         }
         let Some(now) = pointer.place() else { break };
-        let moved = [now[0] - at[0], now[1] - at[1]];
-        if (moved != [0.0; 2] && !pointer.put(at)) || tell.send(Some(moved)).is_err() {
+        let (moved, jump) = track.follow(now, Instant::now());
+        if jump.is_some_and(|to| !pointer.put(to)) || tell.send(Some(moved)).is_err() {
             break;
         }
     }
     let _ = tell.send(None);
+}
+
+/// Follows a captured pointer.
+struct Track {
+    /// The first and last place that the pointer may have, for both directions.
+    area: [[f64; 2]; 2],
+    last: Point,
+    at: Instant,
+    jump: Option<Jump>,
+    /// The latest movements and when they ended.
+    recent: VecDeque<(Instant, Point)>,
+}
+
+struct Jump {
+    /// Where the pointer was. The system may still report that place for a moment.
+    from: Option<Point>,
+    since: Instant,
+    /// How fast the mouse was moving, in points per second.
+    speed: Point,
+}
+
+fn between(a: Point, b: Point) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+impl Track {
+    fn new(at: Point, around: Around, now: Instant) -> Self {
+        let area = [
+            [at[0] - around.left, at[0] + around.right],
+            [at[1] - around.up, at[1] + around.down],
+        ]
+        .map(|[first, last]| {
+            // In the middle of a pane that is too small for a margin.
+            let margin = MARGIN.min((last - first).max(0.0) / 4.0);
+            [first + margin, last - margin]
+        });
+        Self {
+            area,
+            last: at,
+            at: now,
+            jump: None,
+            recent: VecDeque::new(),
+        }
+    }
+
+    /// Returns how far the mouse has moved, and where to put the pointer if it is about to
+    /// leave the pane.
+    fn follow(&mut self, place: Point, now: Instant) -> (Point, Option<Point>) {
+        let passed = now.duration_since(self.at).as_secs_f64();
+        self.at = now;
+        if let Some(jump) = &mut self.jump
+            && let Some(from) = &mut jump.from
+        {
+            if between(place, *from) < between(place, self.last) && jump.since.age(now) < PAUSE {
+                let moved = [place[0] - from[0], place[1] - from[1]];
+                *from = place;
+                return (moved, None);
+            }
+            jump.from = None;
+        }
+        let moved = [place[0] - self.last[0], place[1] - self.last[1]];
+        self.last = place;
+        if let Some(jump) = &self.jump {
+            let since = jump.since.age(now);
+            if moved == [0.0; 2] && since < PAUSE {
+                // The mouse has probably moved on, but nobody can tell. Slow down in case it
+                // has not.
+                let left = 1.0 - since.as_secs_f64() / PAUSE.as_secs_f64();
+                return (jump.speed.map(|speed| speed * passed * left), None);
+            }
+            self.jump = None;
+        }
+        self.recent.push_back((now, moved));
+        while self
+            .recent
+            .front()
+            .is_some_and(|(at, _)| at.age(now) > STEADY)
+        {
+            self.recent.pop_front();
+        }
+        let mut to = place;
+        for (to, [first, last]) in to.iter_mut().zip(self.area) {
+            // Not all the way across, so that turning back does not jump again at once.
+            let far = (last - first) * 0.75;
+            if *to < first {
+                *to = (first + far).round();
+            } else if *to > last {
+                *to = (last - far).round();
+            }
+        }
+        if to == place {
+            return (moved, None);
+        }
+        // The system only has whole points, and what is left would count as a movement.
+        let to = to.map(f64::round);
+        self.jump = Some(Jump {
+            from: Some(place),
+            since: now,
+            speed: self.speed(now),
+        });
+        self.recent.clear();
+        self.last = to;
+        (moved, Some(to))
+    }
+
+    /// How fast the mouse has been moving in both halves of the last moments, or nothing if
+    /// it has only just started or has turned.
+    fn speed(&self, now: Instant) -> Point {
+        let half = STEADY / 2;
+        let mut sums = [[0.0; 2]; 2];
+        for (at, moved) in &self.recent {
+            let sum = &mut sums[usize::from(at.age(now) < half)];
+            *sum = [sum[0] + moved[0], sum[1] + moved[1]];
+        }
+        [0, 1].map(|way| {
+            let [a, b] = sums.map(|sum: Point| sum[way]);
+            let both = if a * b > 0.0 {
+                a.abs().min(b.abs())
+            } else {
+                0.0
+            };
+            both.copysign(b) / half.as_secs_f64()
+        })
+    }
+}
+
+trait Age {
+    fn age(&self, now: Instant) -> Duration;
+}
+
+impl Age for Instant {
+    fn age(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(*self)
+    }
 }
 
 /// Tells whether another window has come to the front.
@@ -198,23 +373,35 @@ impl Cover {
     }
 }
 
-static SIMULATED: Mutex<Point> = Mutex::new([500.0; 2]);
+/// Where the pretended pointer is, and when a program last moved it.
+static SIMULATED: Mutex<(Point, Option<Instant>)> = Mutex::new(([500.0; 2], None));
 
-/// Moves the pretended pointer by this much to the right and down.
+/// Moves the pretended mouse by this much to the right and down. As on macOS, nothing
+/// happens shortly after a program has moved the pointer.
 pub fn simulate(by: [f64; 2]) {
-    let mut at = SIMULATED.lock().unwrap_or_else(PoisonError::into_inner);
-    *at = [at[0] + by[0], at[1] + by[1]];
+    let mut held = SIMULATED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (at, put) = *held;
+    if put.is_none_or(|put| put.elapsed() >= PAUSE) {
+        held.0 = [at[0] + by[0], at[1] + by[1]];
+    }
 }
 
 struct Simulated;
 
 impl Pointer for Simulated {
     fn place(&self) -> Option<Point> {
-        Some(*SIMULATED.lock().unwrap_or_else(PoisonError::into_inner))
+        let held = SIMULATED.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(held.0)
     }
 
+    fn scale(&self, _: Point) -> f64 {
+        1.0
+    }
+
+    /// The system drops the fractions.
     fn put(&self, to: Point) -> bool {
-        *SIMULATED.lock().unwrap_or_else(PoisonError::into_inner) = to;
+        *SIMULATED.lock().unwrap_or_else(PoisonError::into_inner) =
+            (to.map(f64::trunc), Some(Instant::now()));
         true
     }
 
@@ -255,9 +442,17 @@ mod mac {
             Some([at.x, at.y])
         }
 
+        fn scale(&self, [x, y]: Point) -> f64 {
+            let found = CGDisplay::displays_with_point(CGPoint::new(x, y), 1).ok();
+            let mode =
+                found.and_then(|(displays, _)| CGDisplay::new(*displays.first()?).display_mode());
+            mode.filter(|m| m.width() > 0 && m.pixel_width() > 0)
+                .map_or(1.0, |m| m.pixel_width() as f64 / m.width() as f64)
+        }
+
         fn put(&self, [x, y]: Point) -> bool {
-            // Without the second call, the pointer would stand still for a quarter of a
-            // second.
+            // The second call ends the pause for the program in front, but usually not for a
+            // block, which runs in the background.
             CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y)).is_ok()
                 && CGDisplay::associate_mouse_and_mouse_cursor_position(true).is_ok()
         }
@@ -274,14 +469,90 @@ mod mac {
 mod tests {
     use super::*;
 
+    const PANE: Around = Around {
+        left: 200.0,
+        right: 200.0,
+        up: 100.0,
+        down: 100.0,
+    };
+
+    /// Follows a mouse that moves by this much per frame, on a system that ignores it for a
+    /// while after each jump. Returns how far the view turned, how far the mouse really
+    /// moved, and the number of jumps.
+    fn play(frames: impl Iterator<Item = Point>) -> (Point, Point, usize) {
+        let mut now = Instant::now();
+        let mut at = [500.4, 500.7];
+        let mut track = Track::new(at, PANE, now);
+        let (mut turned, mut real, mut jumps) = ([0.0; 2], [0.0; 2], 0);
+        let mut put: Option<Instant> = None;
+        for by in frames {
+            now += Duration::from_millis(16);
+            real = [real[0] + by[0], real[1] + by[1]];
+            if put.is_none_or(|put| put.age(now) >= PAUSE) {
+                at = [at[0] + by[0], at[1] + by[1]];
+            }
+            let (moved, jump) = track.follow(at, now);
+            turned = [turned[0] + moved[0], turned[1] + moved[1]];
+            if let Some(to) = jump {
+                assert!((300.0..=700.0).contains(&to[0]) && (400.0..=600.0).contains(&to[1]));
+                at = to.map(f64::trunc);
+                put = Some(now);
+                jumps += 1;
+            }
+        }
+        (turned, real, jumps)
+    }
+
+    fn near(a: Point, b: Point) -> bool {
+        between(a, b) < 0.01
+    }
+
+    #[test]
+    fn small_movements_never_move_the_pointer() {
+        let circle = (0..600).map(|i| {
+            let angle = f64::from(i) / 20.0;
+            [angle.cos() * 7.0, angle.sin() * 2.0]
+        });
+        let (turned, real, jumps) = play(circle);
+        assert_eq!(jumps, 0);
+        assert!(near(turned, real), "{turned:?} {real:?}");
+    }
+
+    #[test]
+    fn a_resting_mouse_does_not_turn_the_view() {
+        let push = std::iter::repeat_n([60.0, 0.0], 4);
+        let (turned, _, jumps) = play(push.clone());
+        assert_eq!(jumps, 1);
+        let (later, ..) = play(push.chain(std::iter::repeat_n([0.0; 2], 600)));
+        let drift = later[0] - turned[0];
+        assert!((0.0..200.0).contains(&drift), "{drift}");
+        assert!((later[1] - turned[1]).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_long_turn_goes_on_across_the_edge() {
+        let (turned, real, jumps) = play(std::iter::repeat_n([10.0, 0.0], 600));
+        assert!(jumps > 3);
+        let share = turned[0] / real[0];
+        assert!((0.75..=1.0).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn a_sudden_stop_at_the_edge_stays_there() {
+        let flick = [[250.0, 0.0]].into_iter();
+        let (turned, real, jumps) = play(flick.chain(std::iter::repeat_n([0.0; 2], 60)));
+        assert_eq!(jumps, 1);
+        assert!(near(turned, real), "{turned:?}");
+    }
+
     #[test]
     fn captures_only_a_pointer_that_moves_along() {
         let mut mouse = Capture::simulated();
         mouse.notice();
-        mouse.take();
+        mouse.take(PANE);
         assert!(!mouse.is_held(), "one event tells nothing");
         mouse.notice();
-        mouse.take();
+        mouse.take(PANE);
         assert!(!mouse.is_held(), "the user sits elsewhere");
         simulate([3.0, 0.0]);
         mouse.notice();
@@ -293,7 +564,7 @@ mod tests {
         assert!(!mouse.is_possible(), "the user has gone to another machine");
         simulate([3.0, 0.0]);
         mouse.notice();
-        mouse.take();
+        mouse.take(PANE);
         assert!(mouse.is_held());
 
         simulate([10.0, -4.0]);
@@ -302,14 +573,14 @@ mod tests {
             let by = mouse.moved();
             sum = [sum[0] + by[0], sum[1] + by[1]];
         }
-        assert_eq!(sum, [10.0, -4.0], "the pointer was put back");
+        assert_eq!(sum, [10.0, -4.0], "the pointer moves only once");
         mouse.release();
         simulate([5.0, 5.0]);
         assert_eq!(mouse.moved(), [0.0; 2]);
         let mut none = Capture::new(None);
         none.notice();
         none.notice();
-        none.take();
+        none.take(PANE);
         assert!(!none.is_held());
     }
 
@@ -319,6 +590,9 @@ mod tests {
     impl Pointer for Slow {
         fn place(&self) -> Option<Point> {
             Some([1.0; 2])
+        }
+        fn scale(&self, _: Point) -> f64 {
+            1.0
         }
         fn put(&self, _: Point) -> bool {
             thread::sleep(Duration::from_secs(1));
@@ -334,7 +608,7 @@ mod tests {
     fn a_slow_system_does_not_stop_the_game() {
         let mut mouse = Capture::new(Some(Arc::new(Slow)));
         mouse.here = true;
-        mouse.take();
+        mouse.take(PANE);
         let start = Instant::now();
         for _ in 0..10 {
             mouse.moved();
