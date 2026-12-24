@@ -1100,12 +1100,21 @@ dependencies = [
 name = "rex-emulator"
 version = "0.1.0"
 dependencies = [
- "gilrs",
- "rex-audio",
  "rex-block",
+ "rex-game",
  "rex-widgets",
  "serde",
  "zip",
+]
+
+[[package]]
+name = "rex-game"
+version = "0.1.0"
+dependencies = [
+ "gilrs",
+ "rex-audio",
+ "rex-block",
+ "serde",
 ]
 
 [[package]]

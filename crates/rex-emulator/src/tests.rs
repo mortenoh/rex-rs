@@ -8,8 +8,9 @@ use std::{env, fs, process};
 
 use rex_block::serde_json::{Value, json};
 use rex_block::testing::{Pane, Rex};
+use rex_game::Pad;
+use rex_game::pads::{DOWN, EAST, HOME, RIGHT, SOUTH, simulate};
 
-use crate::pads::{DOWN, EAST, HOME, MADE_UP, RIGHT, SOUTH};
 use crate::{Button, Console, Info, Screen};
 
 /// Exposes the buttons it received in the last frame through its memory.
@@ -81,7 +82,7 @@ impl Test {
     fn new() -> Self {
         static ALONE: Mutex<()> = Mutex::new(());
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-        *MADE_UP.lock().unwrap() = None;
+        simulate(Some(Default::default()));
         let dir = env::temp_dir().join(format!("rex-toys-{}", process::id()));
         fs::create_dir_all(&dir).unwrap();
         for name in ["Ant", "Bee", "Cat", "Dog"] {
@@ -185,11 +186,16 @@ fn a_game_is_chosen_with_the_mouse() {
 #[test]
 fn a_controller_works_in_the_list_and_in_the_game() {
     let test = Test::new();
-    let hold = |pads| *MADE_UP.lock().unwrap() = Some(pads);
+    let hold = |pads: [u16; 2]| {
+        simulate(Some(pads.map(|buttons| Pad {
+            buttons,
+            ..Pad::default()
+        })))
+    };
     hold([0, 0]);
     let pane = test.open();
     pane.focus(true);
-    pane.wait_for("Made-up Pad");
+    pane.wait_for("Simulated Pad");
     hold([DOWN, 0]);
     sleep(Duration::from_millis(100));
     hold([0, 0]);

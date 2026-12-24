@@ -1,11 +1,10 @@
 //! The emulator block: the game list and the running game.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
-use rex_audio::{self as audio, Audio};
 use rex_block::ratatui::buffer::Buffer;
 use rex_block::ratatui::layout::Rect;
 use rex_block::ratatui::style::Stylize;
@@ -13,30 +12,22 @@ use rex_block::ratatui::text::Line;
 use rex_block::ratatui::widgets::Widget;
 use rex_block::serde_json::{self, Value, json};
 use rex_block::{Block, Cx, Error, Event, Key, Method, Picture, Plugin, Room, Spec};
+use rex_game::pads::{self as buttons, names_of};
+use rex_game::{Controllers, Held, Pace, Sound, Speaker};
 use rex_widgets::{Action, List};
 use serde::{Deserialize, Serialize};
 
 use crate::library::{self, Game};
-use crate::pads::{self, Pads};
+use crate::pads;
 use crate::view::{self, View};
 use crate::{Console, Screen};
 
-/// How long a key counts as held if the client does not report key releases.
-const HELD: Duration = Duration::from_millis(200);
-/// Consoles read their buttons once per frame, so a very short press is extended to
-/// three frames.
-const LEAST: u32 = 3;
 /// The number of recent keys reported by the `status` method.
 const KEYS: usize = 16;
 /// The maximum number of frames per scripted step.
 const MOST: u32 = 3600;
 /// The number of header lines above the game list.
 const ABOVE: u16 = 3;
-/// How often the list polls for controller input, with and without a controller.
-const PADS: Duration = Duration::from_millis(16);
-const NO_PADS: Duration = Duration::from_millis(100);
-/// A held D-pad starts repeating after this many polls, then on every fourth.
-const REPEAT: u32 = 24;
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
@@ -59,10 +50,8 @@ fn roms() -> String {
 struct State {
     game: Option<PathBuf>,
     view: View,
-    /// In percent.
-    volume: u8,
-    muted: bool,
-    output: Option<String>,
+    #[serde(flatten)]
+    sound: Sound,
 }
 
 #[derive(Deserialize)]
@@ -121,48 +110,26 @@ struct Running<C> {
     saved: Vec<u8>,
     save_at: Instant,
     paused: bool,
-    next: Instant,
-    /// Used to measure the speed: the start of the interval and the frames since then.
-    since: Instant,
-    frames: u32,
+    pace: Pace,
     /// Frames since the game started.
     total: u64,
-    fps: f64,
-    loudest: f32,
-}
-
-struct Held {
-    /// The number of frames in which the console has seen this button.
-    frames: u32,
-    /// When the button is released, if known.
-    until: Option<Instant>,
 }
 
 struct Emulator<C: Console> {
     dir: PathBuf,
-    mute: bool,
     state: State,
     games: Vec<Game>,
     /// The names of `games`, in the same order.
     list: List,
     running: Option<Running<C>>,
-    audio: Option<Audio>,
-    held: HashMap<u32, Held>,
-    /// Whether the client reports key releases.
-    releases: bool,
+    speaker: Speaker,
+    held: Held<u32>,
     /// Queued scripted steps: the buttons to hold and the number of frames.
     pressed: VecDeque<(u32, u32)>,
     sound: Vec<[f32; 2]>,
     message: Option<String>,
     /// Opened when the pane first receives focus.
-    pads: Option<Pads>,
-    /// The controller state at the last poll, and how many polls it has lasted.
-    pads_held: [u16; 2],
-    pads_looks: u32,
-    /// Every button pressed so far, for the `status` method.
-    pads_seen: u16,
-    /// Buttons held when the game started. They are ignored until released.
-    pads_old: [u16; 2],
+    pads: Controllers,
     /// Whether the pane has focus.
     focus: bool,
     /// The game was paused because the pane is hidden, not by the user.
@@ -221,12 +188,8 @@ impl<C: Console> Emulator<C> {
             save,
             save_at: now + SAVE_EVERY,
             paused: false,
-            next: now,
-            since: now,
-            frames: 0,
+            pace: Pace::new(C::INFO.frames),
             total: 0,
-            fps: 0.0,
-            loudest: 0.0,
         });
         self.seen = 0;
         self.state.game = Some(path.into());
@@ -240,7 +203,7 @@ impl<C: Console> Emulator<C> {
     fn leave(&mut self) {
         self.keep();
         self.running = None;
-        self.audio = None;
+        self.speaker.close();
         self.hidden = false;
         self.held.clear();
         self.pressed.clear();
@@ -254,10 +217,8 @@ impl<C: Console> Emulator<C> {
     }
 
     fn sound(&mut self) {
-        self.audio = None;
-        match Audio::open(self.state.output.as_deref()) {
-            Ok(audio) => self.audio = Some(audio),
-            Err(e) => self.message = Some(format!("no sound: {e}")),
+        if let Err(e) = self.speaker.open() {
+            self.message = Some(e);
         }
     }
 
@@ -273,85 +234,56 @@ impl<C: Console> Emulator<C> {
             self.hidden |= !r.paused;
             r.paused = true;
             self.held.clear();
-            self.audio = None;
+            self.speaker.close();
             self.keep();
             return;
         }
         if std::mem::take(&mut self.hidden) {
-            (r.paused, r.next) = (false, Instant::now());
+            r.paused = false;
+            r.pace.resume();
             cx.wake_in(Duration::ZERO);
         }
-        if self.audio.is_none() {
+        if !self.speaker.is_open() {
             self.sound();
         }
     }
 
     fn next_output(&mut self) {
-        let all = audio::devices();
-        let now = self.audio.as_ref().map(|a| a.device.as_str());
-        let at = all.iter().position(|d| Some(d.as_str()) == now);
-        let next = at.map_or(0, |i| i + 1) % all.len().max(1);
-        self.state.output = all.get(next).cloned();
-        self.sound();
-        let volume = f32::from(self.state.volume) / 100.0;
-        if let Some(audio) = &self.audio {
-            self.message = Some(format!("sound: {}", audio.device));
-            if !self.mute && !self.state.muted {
-                audio.beep(volume);
-            }
-        }
+        self.message = Some(match self.speaker.next_output() {
+            Ok(device) => format!("sound: {device}"),
+            Err(e) => e,
+        });
     }
 
     fn begin_pads(&mut self, cx: &mut Cx<'_>) {
-        if self.focus && self.pads.is_none() {
-            self.pads = Some(Pads::open());
+        if self.focus {
+            self.pads.open();
         }
         self.pads_in_list(cx);
-    }
-
-    /// Returns the held controller buttons and those pressed since the last poll.
-    /// Controllers only affect the focused pane.
-    fn look_at_pads(&mut self) -> ([u16; 2], u16) {
-        let held = match &mut self.pads {
-            Some(pads) if self.focus => pads.held(),
-            _ => [0; 2],
-        };
-        let new = (held[0] & !self.pads_held[0]) | (held[1] & !self.pads_held[1]);
-        self.pads_looks = if held == self.pads_held {
-            self.pads_looks + 1
-        } else {
-            0
-        };
-        self.pads_held = held;
-        self.pads_seen |= held[0] | held[1];
-        (held, new)
     }
 
     fn pads_in_list(&mut self, cx: &mut Cx<'_>) {
         if !self.focus || self.unseen || self.running.is_some() {
             return;
         }
-        let known = self.pads.as_ref().map(Pads::names);
-        let (held, new) = self.look_at_pads();
-        let names = self.pads.as_ref().map(Pads::names);
-        let some = names.as_ref().is_some_and(|n| !n.is_empty());
-        cx.wake_in(if some { PADS } else { NO_PADS });
-        if known != names {
+        let known = self.pads.names();
+        self.pads.look(true);
+        if known != self.pads.names() {
             cx.redraw();
         }
-        let again = self.pads_looks >= REPEAT && self.pads_looks.is_multiple_of(4);
-        let moves = if again { held[0] | held[1] } else { new };
-        if new & (pads::SOUTH | pads::START) != 0 {
-            self.pads_old = held;
+        cx.wake_in(self.pads.wait());
+        if self.pads.pressed() & (buttons::SOUTH | buttons::START) != 0 {
+            self.pads.ignore_held();
             self.play(cx);
             cx.redraw();
             return;
         }
+        let moves = self.pads.repeated();
         for (on, by) in [
-            (pads::UP, -1),
-            (pads::DOWN, 1),
-            (pads::LEFT | pads::L, -10),
-            (pads::RIGHT | pads::R, 10),
+            (buttons::UP, -1),
+            (buttons::DOWN, 1),
+            (buttons::LEFT | buttons::L, -10),
+            (buttons::RIGHT | buttons::R, 10),
         ] {
             if moves & on != 0 && self.list.step(by) == Action::Changed {
                 cx.redraw();
@@ -360,13 +292,7 @@ impl<C: Console> Emulator<C> {
     }
 
     fn buttons(&mut self) -> u32 {
-        let now = Instant::now();
-        self.held
-            .retain(|_, h| h.frames < LEAST || h.until.is_none_or(|t| t > now));
-        for h in self.held.values_mut() {
-            h.frames += 1;
-        }
-        let mut all = self.held.keys().fold(0, |all, b| all | b);
+        let mut all = self.held.frame().fold(0, |all, b| all | b);
         if let Some((buttons, frames)) = self.pressed.front_mut() {
             all |= *buttons;
             *frames -= 1;
@@ -410,38 +336,21 @@ impl<C: Console> Emulator<C> {
 
     fn frame(&mut self) {
         let keys = self.buttons();
-        let (held, _) = self.look_at_pads();
+        self.pads.look(self.focus);
         let mut players = [keys, 0];
         for (i, player) in players.iter_mut().enumerate() {
-            self.pads_old[i] &= held[i];
-            let held = held[i] & !self.pads_old[i];
-            *player = Self::possible(*player | pads::of_console(held, C::INFO.buttons));
+            let held = pads::of_console(self.pads.buttons(i), C::INFO.buttons);
+            *player = Self::possible(*player | held);
         }
-        let volume = if self.mute || self.state.muted {
-            0.0
-        } else {
-            f32::from(self.state.volume) / 100.0
-        };
         let Some(r) = &mut self.running else { return };
-        if let Some(audio) = &self.audio {
-            // The game and audio clocks drift apart: speed up slightly when the queue is
-            // short, slow down when it is long.
-            let target = audio.cushion() as f64;
-            let off = (target - audio.waiting() as f64) / target;
-            r.console
-                .set_rate(audio.rate * (1.0 + off.clamp(-1.0, 1.0) * 0.005));
+        if let Some(rate) = self.speaker.rate() {
+            r.console.set_rate(rate);
         }
         self.seen |= players[0] | players[1];
         self.sound.clear();
         r.console.frame(players, &mut self.sound);
-        r.frames += 1;
         r.total += 1;
-        let samples = self.sound.iter();
-        r.loudest = samples.fold(r.loudest * 0.98, |m, s| m.max(s[0].abs()).max(s[1].abs()));
-        if let Some(audio) = &self.audio {
-            let louder = |s: f32| (s * volume * 1.5).clamp(-1.0, 1.0);
-            audio.push(self.sound.iter().map(|s| s.map(louder)));
-        }
+        self.speaker.push(&self.sound);
     }
 
     fn in_game(&mut self, key: &Key, cx: &mut Cx<'_>) {
@@ -449,20 +358,8 @@ impl<C: Console> Emulator<C> {
         let is = |b: &&crate::Button| b.keys.contains(&key.key.as_str());
         let pad = C::INFO.buttons.iter().find(is).map_or(0, |b| b.bit);
 
-        if key.action != "press" {
-            self.releases |= key.action == "release";
-        }
         if pad != 0 {
-            if key.is_down() {
-                let now = Instant::now();
-                let until = (!self.releases).then(|| now + HELD);
-                let held = self.held.entry(pad).or_insert(Held { frames: 0, until });
-                held.until = until;
-            } else {
-                if let Some(held) = self.held.get_mut(&pad) {
-                    held.until = Some(Instant::now());
-                }
-            }
+            self.held.key(key, pad);
             return;
         }
         if key.action != "press" {
@@ -476,10 +373,10 @@ impl<C: Console> Emulator<C> {
                 self.begin_pads(cx);
             }
             "v" => self.state.view = self.state.view.next(),
-            "m" => self.state.muted = !self.state.muted,
+            "m" => self.speaker.settings.muted = !self.speaker.settings.muted,
             "o" => self.next_output(),
-            "+" => self.state.volume = (self.state.volume + 10).min(100),
-            "-" => self.state.volume = self.state.volume.saturating_sub(10),
+            "+" => self.speaker.change_volume(10),
+            "-" => self.speaker.change_volume(-10),
             "r" => {
                 if let Some(game) = self.state.game.clone()
                     && let Err(e) = self.start(&game, cx)
@@ -490,7 +387,7 @@ impl<C: Console> Emulator<C> {
             " " => {
                 if let Some(r) = &mut self.running {
                     r.paused = !r.paused;
-                    r.next = Instant::now();
+                    r.pace.resume();
                     cx.wake_in(Duration::ZERO);
                 }
             }
@@ -541,7 +438,7 @@ impl<C: Console> Emulator<C> {
             self.list.found().len(),
             self.list.len()
         );
-        for name in self.pads.iter().flat_map(Pads::names) {
+        for name in self.pads.names() {
             head.push_str(&format!("   {name}"));
         }
         Line::from(head).bold().render(row(0), buffer);
@@ -579,37 +476,26 @@ impl<C: Console> Emulator<C> {
 
     fn common_status(&self) -> Value {
         let r = self.running.as_ref();
-        let a = self.audio.as_ref();
+        let held = [0, 1].map(|i| names_of(self.pads.buttons(i)));
         json!({
             "game": r.map(|r| &r.name),
             "stopped": r.is_some_and(|r| r.console.stopped()),
             "one_color": r.is_some_and(|r| one_color(&r.console.screen())),
             "paused": r.is_some_and(|r| r.paused),
             "frames": r.map_or(0, |r| r.total),
-            "fps": r.map_or(0.0, |r| (r.fps * 10.0).round() / 10.0),
+            "fps": r.map_or(0.0, |r| (r.pace.fps() * 10.0).round() / 10.0),
             "games": self.games.len(),
             "keyboard": {
-                "steps": self.pressed.len(), "focus": self.focus, "last": self.keys.iter().map(|(t, k)| format!("{k}, {} ms ago", t.elapsed().as_millis())).collect::<Vec<_>>(), "releases": self.releases,
+                "steps": self.pressed.len(), "focus": self.focus, "last": self.keys.iter().map(|(t, k)| format!("{k}, {} ms ago", t.elapsed().as_millis())).collect::<Vec<_>>(), "releases": self.held.has_releases(),
                 "buttons": C::INFO.buttons.iter().filter(|b| self.seen & b.bit != 0).map(|b| b.name).collect::<Vec<_>>(),
             },
             "message": self.message,
             "controllers": {
-                "names": self.pads.as_ref().map(Pads::names),
-                "held": self.pads_held.map(pads::names_of),
-                "seen": pads::names_of(self.pads_seen),
+                "names": self.pads.is_open().then(|| self.pads.names()),
+                "held": held,
+                "seen": names_of(self.pads.seen()),
             },
-            "sound": {
-                "device": a.map(|a| &a.device),
-                "devices": audio::devices(),
-                "played": a.map_or(0, Audio::played),
-                "loudest": r.map_or(0.0, |r| r.loudest),
-                "gaps": a.map(Audio::gaps),
-                "waiting": a.map(Audio::waiting),
-                "to_device": a.map_or(0.0, Audio::peak),
-                "volume": self.state.volume,
-                "muted": self.mute || self.state.muted,
-                "problem": a.and_then(Audio::problem),
-            },
+            "sound": self.speaker.status(),
         })
     }
 }
@@ -685,30 +571,25 @@ impl<C: Console> Block for Emulator<C> {
         let mut state = saved.unwrap_or(State {
             game: None,
             view: View::Pixels,
-            volume: 50,
-            muted: false,
-            output: options.output,
+            sound: Sound {
+                output: options.output,
+                ..Sound::default()
+            },
         });
         // Select the previous game instead of starting it, to avoid unexpected sound.
         let last = state.game.take();
         let mut emulator = Self {
             dir: library::home(&options.roms),
-            mute: options.mute,
+            speaker: Speaker::new(state.sound.clone(), options.mute),
             state,
             games: Vec::new(),
             list: List::default(),
             running: None,
-            audio: None,
-            held: HashMap::new(),
-            releases: false,
+            held: Held::default(),
             pressed: VecDeque::new(),
             sound: Vec::new(),
             message: None,
-            pads: None,
-            pads_held: [0; 2],
-            pads_looks: 0,
-            pads_seen: 0,
-            pads_old: [0; 2],
+            pads: Controllers::default(),
             focus: false,
             hidden: false,
             unseen: false,
@@ -727,7 +608,10 @@ impl<C: Console> Block for Emulator<C> {
     }
 
     fn state(&self) -> State {
-        self.state.clone()
+        State {
+            sound: self.speaker.settings.clone(),
+            ..self.state.clone()
+        }
     }
 
     fn call(&mut self, method: &str, args: Value, cx: &mut Cx<'_>) -> Result<Value, Error> {
@@ -757,7 +641,8 @@ impl<C: Console> Block for Emulator<C> {
             "pause" => {
                 let Pause { paused } = serde_json::from_value(args).map_err(Error::bad_request)?;
                 let r = self.playing()?;
-                (r.paused, r.next) = (paused, Instant::now());
+                r.paused = paused;
+                r.pace.resume();
                 self.hidden = false;
                 cx.wake_in(Duration::ZERO);
                 cx.redraw();
@@ -797,12 +682,13 @@ impl<C: Console> Block for Emulator<C> {
 
     fn event(&mut self, event: Event, cx: &mut Cx<'_>) {
         if let Event::Key(key) = &event {
+            self.held.notice(key);
             self.keys.truncate(KEYS - 1);
             let what = format!("{} {}", key.action, key.key);
             self.keys.push_front((Instant::now(), what));
         }
         // A pane that is focused from the start receives no focus event.
-        if matches!(event, Event::Key(_) | Event::Mouse(_)) && self.pads.is_none() {
+        if matches!(event, Event::Key(_) | Event::Mouse(_)) && !self.pads.is_open() {
             self.focus = true;
             self.begin_pads(cx);
         }
@@ -830,46 +716,28 @@ impl<C: Console> Block for Emulator<C> {
     }
 
     fn wake(&mut self, cx: &mut Cx<'_>) {
-        let frame = Duration::from_secs_f64(1.0 / C::INFO.frames);
-        if self.running.is_none() {
+        let Some(r) = &mut self.running else {
             return self.pads_in_list(cx);
-        }
-        let mut ran = 0;
-        while let Some(r) = &mut self.running
-            && !r.paused
-            && r.next <= Instant::now()
-            && ran < 3
-        {
-            r.next += frame;
+        };
+        let due = if r.paused { 0 } else { r.pace.due() };
+        for _ in 0..due {
             self.frame();
-            ran += 1;
         }
-        if self.pads_held.iter().any(|h| h & pads::HOME != 0) {
+        if self.pads.pressed() & buttons::HOME != 0 {
             self.leave();
             self.look();
             cx.redraw();
             return self.pads_in_list(cx);
         }
-        let now = Instant::now();
         let Some(r) = &mut self.running else { return };
         if r.paused {
             return;
         }
-        if r.next + frame * 6 < now {
-            // The machine was asleep or is too slow. Skip the missed frames.
-            r.next = now;
-        }
-        let time = now - r.since;
-        if time >= Duration::from_secs(1) {
-            r.fps = f64::from(r.frames) / time.as_secs_f64();
-            (r.since, r.frames) = (now, 0);
-        }
-        let save = r.save_at <= now;
-        cx.wake_in(r.next.saturating_duration_since(now));
-        if save {
+        cx.wake_in(r.pace.wait());
+        if r.save_at <= Instant::now() {
             self.keep();
         }
-        if ran > 0 {
+        if due > 0 {
             cx.redraw();
         }
     }
@@ -884,10 +752,10 @@ impl<C: Console> Block for Emulator<C> {
             let above = Rect::new(0, 0, area.width, area.height.saturating_sub(1));
             view::cells(&r.console.screen(), above, self.state.view, buffer);
         }
-        let volume = if self.mute || self.state.muted {
+        let volume = if self.speaker.is_muted() {
             "muted".into()
         } else {
-            format!("vol {}", self.state.volume)
+            format!("vol {}", self.speaker.settings.volume)
         };
         let text = match &self.message {
             Some(m) => format!(" {m}"),

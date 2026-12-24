@@ -93,7 +93,8 @@ fn a_file_is_chosen_searched_and_sorted() {
     pane.key("enter");
     pane.wait_for("cities.csv   3 rows, 4 columns   name: VARCHAR");
     assert_eq!(row(&pane, 2), "name people founded note");
-    assert_eq!(row(&pane, 3), "1 Oslo 709000 1048-01-01 capital");
+    // The rows can arrive after their number.
+    pane.wait(|p| row(p, 3) == "1 Oslo 709000 1048-01-01 capital");
     assert_eq!(row(&pane, 4), "2 Bergen 289000 1070-01-01 -");
 
     // Search looks in every column, with text that has to be quoted.
