@@ -25,6 +25,7 @@ pub mod film;
 pub mod learn;
 pub mod library;
 mod pads;
+pub mod steps;
 
 pub use console::{Button, Console, Info};
 pub use emulator::{plugin, serve};
