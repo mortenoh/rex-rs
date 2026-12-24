@@ -20,6 +20,7 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 | [`rex-music`](crates/rex-music/README.md) | A music player block with a spectrum |
 | [`rex-shader`](crates/rex-shader/README.md) | A block that shows shaders while you write them |
 | [`rex-git`](crates/rex-git/README.md) | A Git block in the style of lazygit |
+| [`rex-docker`](crates/rex-docker/README.md) | A Docker block in the style of lazydocker |
 
 Run the tests with `cargo test --workspace`. On Linux, install the ALSA and udev
 development packages first (`libasound2-dev` and `libudev-dev` on Debian).

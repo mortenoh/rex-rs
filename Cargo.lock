@@ -1590,6 +1590,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-docker"
+version = "0.1.0"
+dependencies = [
+ "rex-block",
+ "rex-widgets",
+ "serde",
+]
+
+[[package]]
 name = "rex-draw"
 version = "0.1.0"
 dependencies = [

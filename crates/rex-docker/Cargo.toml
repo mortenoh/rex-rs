@@ -1,0 +1,18 @@
+[package]
+name = "rex-docker"
+description = "A Docker block for the Rex terminal (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[dependencies]
+rex-block = { path = "../rex-block" }
+rex-widgets = { path = "../rex-widgets" }
+serde.workspace = true
+
+[lints]
+workspace = true
