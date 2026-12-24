@@ -39,6 +39,8 @@ const MAX_FRAME: usize = 16 << 20;
 const BEGIN: &str = "\x1b[?1049;2004;1004h\x1b[?25;7l\x1b[=1;1u\x1b[2J";
 /// Every key as a sequence, with its repeats and releases.
 const RELEASES: &str = "\x1b[=11;1u";
+/// Buttons and the wheel, with numbers for the cells.
+const MOUSE: &str = "\x1b[?1000;1006h";
 const DRAW: &str = "\x1b[?2026h";
 const DRAWN: &str = "\x1b[?2026l";
 
@@ -342,6 +344,9 @@ impl<W: Write> Server<W> {
         let mut begin = BEGIN.to_owned();
         if self.host.wants_releases(block) {
             begin.push_str(RELEASES);
+        }
+        if self.host.wants_mouse(block) {
+            begin.push_str(MOUSE);
         }
         socket
             .write_all(begin.as_bytes())

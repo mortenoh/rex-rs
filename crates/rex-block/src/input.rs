@@ -1,6 +1,6 @@
 //! What a terminal sends when somebody types, as events.
 
-use crate::{Event, Key, log};
+use crate::{Click, Event, Key, Mouse, log};
 
 /// Keeps the start of a sequence whose end has not arrived yet.
 #[derive(Default)]
@@ -72,7 +72,32 @@ fn next(b: &[u8]) -> Option<(usize, Option<Event>)> {
     }
 }
 
+/// `0;12;5`: the button with its modifiers, and the cell, counted from 1.
+fn mouse(params: &str, down: bool) -> Option<Event> {
+    let mut numbers = params.split(';').map(|n| n.parse::<u16>().ok());
+    let mut number = || numbers.next().flatten();
+    let (button, column, row) = (number()?, number()?, number()?);
+    // The bits for shift, alt and ctrl.
+    let what = match (button & !0b11100, down) {
+        (0..=2, false) => Click::Release,
+        (0, true) => Click::Left,
+        (1, true) => Click::Middle,
+        (2, true) => Click::Right,
+        (64, true) => Click::WheelUp,
+        (65, true) => Click::WheelDown,
+        _ => return None,
+    };
+    Some(Event::Mouse(Mouse {
+        what,
+        column: column.checked_sub(1)?,
+        row: row.checked_sub(1)?,
+    }))
+}
+
 fn csi(params: &str, last: u8) -> Option<Event> {
+    if let Some(params) = params.strip_prefix('<') {
+        return mouse(params, last == b'M');
+    }
     let mut parts = params.split(';').map(|p| p.split(':').next().unwrap_or(""));
     let first = parts.next().and_then(|p| p.parse::<u32>().ok());
     let mods = parts.next().and_then(|p| p.parse::<u32>().ok());
@@ -181,6 +206,24 @@ mod tests {
         assert_eq!(names(b"\x1b"), ["escape"]);
         assert_eq!(names(b"\r\t\x7f"), ["enter", "tab", "backspace"]);
         assert_eq!(names("å日".as_bytes()), ["å", "日"]);
+    }
+
+    #[test]
+    fn knows_the_mouse() {
+        let at = |what, column, row| Event::Mouse(Mouse { what, column, row });
+        assert_eq!(
+            Input::default().feed(b"\x1b[<0;12;5M\x1b[<0;12;5m\x1b[<65;1;1M\x1b[<16;300;2M"),
+            [
+                at(Click::Left, 11, 4),
+                at(Click::Release, 11, 4),
+                at(Click::WheelDown, 0, 0),
+                at(Click::Left, 299, 1),
+            ]
+        );
+        assert_eq!(
+            Input::default().feed(b"\x1b[<0;0;0M\x1b[<0;1M\x1b[<35;1;1M"),
+            []
+        );
     }
 
     #[test]

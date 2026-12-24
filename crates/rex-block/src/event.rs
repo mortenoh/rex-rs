@@ -8,6 +8,9 @@ pub enum Event {
     Key(Key),
     Paste(String),
     Focus(bool),
+    /// For a block that asks for it with [`Spec::mouse`](crate::Spec::mouse).
+    /// Only from Server 1.1 on; 1.0 sends `mouse` and `wheel` as `Other`.
+    Mouse(Mouse),
     /// Someone began to look at the block, or nobody does any more. A pane that
     /// a person closes goes on for some minutes, so that it can be opened
     /// again: stop sound and other work here. Rex itself is silent about such a
@@ -23,6 +26,25 @@ pub enum Event {
         kind: String,
         payload: Value,
     },
+}
+
+/// The cells are counted from 0, from the top left corner of the block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mouse {
+    pub what: Click,
+    pub column: u16,
+    pub row: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    Left,
+    Middle,
+    Right,
+    /// A button is let go.
+    Release,
+    WheelUp,
+    WheelDown,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

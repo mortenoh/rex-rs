@@ -22,7 +22,7 @@ pub mod wire;
 
 pub use block::{Block, Cx};
 pub use error::Error;
-pub use event::{Event, Key, Sibling};
+pub use event::{Click, Event, Key, Mouse, Sibling};
 pub use host::Host;
 pub use picture::{Picture, Room};
 pub use serve::{INFO_FD, Plugin};

@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+gilrs = "0.11.2"
 rex-audio = { path = "../rex-audio" }
 rex-block = { path = "../rex-block" }
 serde.workspace = true

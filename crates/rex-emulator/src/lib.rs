@@ -23,6 +23,7 @@ mod console;
 mod emulator;
 pub mod learn;
 pub mod library;
+mod pads;
 mod view;
 
 pub use console::{Button, Console, Info, Screen};

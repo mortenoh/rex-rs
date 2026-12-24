@@ -45,6 +45,7 @@ pub struct Spec {
     events: Map<String, Value>,
     releases: bool,
     closing: bool,
+    mouse: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +70,7 @@ impl Spec {
             events: Map::new(),
             releases: false,
             closing: false,
+            mouse: false,
         }
     }
 
@@ -77,6 +79,17 @@ impl Spec {
     pub fn releases(mut self) -> Self {
         self.releases = true;
         self
+    }
+
+    /// Asks for clicks and the wheel. The app then cannot select text in the
+    /// block without a modifier key.
+    pub fn mouse(mut self) -> Self {
+        self.mouse = true;
+        self
+    }
+
+    pub(crate) fn wants_mouse(&self) -> bool {
+        self.mouse
     }
 
     /// Asks for [`Event::Shown`](crate::Event::Shown) also when a person closes

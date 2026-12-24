@@ -1,5 +1,6 @@
 //! The block: a list of games, and the one that is played.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -12,10 +13,11 @@ use rex_block::ratatui::style::Stylize;
 use rex_block::ratatui::text::Line;
 use rex_block::ratatui::widgets::Widget;
 use rex_block::serde_json::{self, Value, json};
-use rex_block::{Block, Cx, Error, Event, Key, Method, Picture, Plugin, Room, Spec};
+use rex_block::{Block, Click, Cx, Error, Event, Key, Method, Mouse, Picture, Plugin, Room, Spec};
 use serde::{Deserialize, Serialize};
 
 use crate::library::{self, Game};
+use crate::pads::{self, Pads};
 use crate::view::{self, View};
 use crate::{Console, Screen};
 
@@ -28,6 +30,16 @@ const LEAST: u32 = 3;
 const KEYS: usize = 16;
 /// The most frames that one step of a method holds its buttons.
 const MOST: u32 = 3600;
+/// The lines above the first game in the list.
+const ABOVE: u16 = 3;
+/// How many games the wheel moves at once.
+const WHEEL: usize = 3;
+/// How often the list looks at the controllers, with and without one.
+const PADS: Duration = Duration::from_millis(16);
+const NO_PADS: Duration = Duration::from_secs(1);
+/// A held cross moves on in the list after this many looks, and then at each
+/// fourth.
+const REPEAT: u32 = 24;
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
@@ -145,10 +157,24 @@ struct Emulator<C: Console> {
     pressed: VecDeque<(u32, u32)>,
     sound: Vec<[f32; 2]>,
     message: Option<String>,
+    /// Opened when the pane first has the keyboard.
+    pads: Option<Pads>,
+    /// What the controllers held at the last look, and for how many looks.
+    pads_held: [u16; 2],
+    pads_looks: u32,
+    /// What was held when the game began. It is for the list, until let go.
+    pads_old: [u16; 2],
+    /// The first game in view, and how many there is room for.
+    top: Cell<usize>,
+    rows: Cell<usize>,
+    /// The place in the list that was clicked last.
+    clicked: Option<usize>,
     /// The pane has the keyboard.
     focus: bool,
     /// The game waits because nobody looks, and not because it was told to.
     hidden: bool,
+    /// Nobody looks at the pane.
+    unseen: bool,
     /// The last keys, and the buttons that the console saw since a game began.
     keys: VecDeque<(Instant, String)>,
     seen: u32,
@@ -255,6 +281,10 @@ impl<C: Console> Emulator<C> {
     /// A closed pane lives on for minutes, in case it is opened again. The game
     /// waits for that without a sound, and then goes on where it was.
     fn shown(&mut self, shown: bool, cx: &mut Cx<'_>) {
+        self.unseen = !shown;
+        if self.running.is_none() {
+            return self.pads_in_list(cx);
+        }
         let Some(r) = &mut self.running else { return };
         if !shown {
             self.hidden |= !r.paused;
@@ -289,6 +319,68 @@ impl<C: Console> Emulator<C> {
         }
     }
 
+    fn begin_pads(&mut self, cx: &mut Cx<'_>) {
+        if self.focus && self.pads.is_none() {
+            self.pads = Some(Pads::open());
+        }
+        self.pads_in_list(cx);
+    }
+
+    /// What the controllers hold, which count only for the pane with the
+    /// keyboard, and what is new since the last look.
+    fn look_at_pads(&mut self) -> ([u16; 2], u16) {
+        let held = match &mut self.pads {
+            Some(pads) if self.focus => pads.held(),
+            _ => [0; 2],
+        };
+        let new = (held[0] & !self.pads_held[0]) | (held[1] & !self.pads_held[1]);
+        self.pads_looks = if held == self.pads_held {
+            self.pads_looks + 1
+        } else {
+            0
+        };
+        self.pads_held = held;
+        (held, new)
+    }
+
+    fn pads_in_list(&mut self, cx: &mut Cx<'_>) {
+        if !self.focus || self.unseen || self.running.is_some() {
+            return;
+        }
+        let known = self.pads.as_ref().map(Pads::names);
+        let (held, new) = self.look_at_pads();
+        let names = self.pads.as_ref().map(Pads::names);
+        let some = names.as_ref().is_some_and(|n| !n.is_empty());
+        cx.wake_in(if some { PADS } else { NO_PADS });
+        if known != names {
+            cx.redraw();
+        }
+        let again = self.pads_looks >= REPEAT && self.pads_looks.is_multiple_of(4);
+        let moves = if again { held[0] | held[1] } else { new };
+        if new & (pads::SOUTH | pads::START) != 0 {
+            self.pads_old = held;
+            self.play(cx);
+            cx.redraw();
+            return;
+        }
+        let last = self.found().len().saturating_sub(1);
+        let before = self.selected;
+        for (on, by) in [
+            (pads::UP, -1),
+            (pads::DOWN, 1),
+            (pads::LEFT | pads::L, -10),
+            (pads::RIGHT | pads::R, 10),
+        ] {
+            if moves & on != 0 {
+                self.selected = self.selected.saturating_add_signed(by).min(last);
+            }
+        }
+        if self.selected != before {
+            self.clicked = None;
+            cx.redraw();
+        }
+    }
+
     fn buttons(&mut self) -> u32 {
         let now = Instant::now();
         self.held
@@ -304,12 +396,16 @@ impl<C: Console> Emulator<C> {
                 self.pressed.pop_front();
             }
         }
+        all
+    }
+
+    fn possible(mut buttons: u32) -> u32 {
         for &both in C::INFO.never_both {
-            if all & both == both {
-                all &= !both;
+            if buttons & both == both {
+                buttons &= !both;
             }
         }
-        all
+        buttons
     }
 
     /// All steps are looked at before the first is taken.
@@ -335,7 +431,14 @@ impl<C: Console> Emulator<C> {
     }
 
     fn frame(&mut self) {
-        let buttons = self.buttons();
+        let keys = self.buttons();
+        let (held, _) = self.look_at_pads();
+        let mut players = [keys, 0];
+        for (i, player) in players.iter_mut().enumerate() {
+            self.pads_old[i] &= held[i];
+            let held = held[i] & !self.pads_old[i];
+            *player = Self::possible(*player | pads::of_console(held, C::INFO.buttons));
+        }
         let volume = if self.mute || self.state.muted {
             0.0
         } else {
@@ -350,9 +453,9 @@ impl<C: Console> Emulator<C> {
             r.console
                 .set_rate(audio.rate * (1.0 + off.clamp(-1.0, 1.0) * 0.005));
         }
-        self.seen |= buttons;
+        self.seen |= players[0] | players[1];
         self.sound.clear();
-        r.console.frame([buttons, 0], &mut self.sound);
+        r.console.frame(players, &mut self.sound);
         r.frames += 1;
         r.total += 1;
         let samples = self.sound.iter();
@@ -392,6 +495,7 @@ impl<C: Console> Emulator<C> {
             "escape" => {
                 self.leave();
                 self.look();
+                self.begin_pads(cx);
             }
             "v" => self.state.view = self.state.view.next(),
             "m" => self.state.muted = !self.state.muted,
@@ -422,6 +526,7 @@ impl<C: Console> Emulator<C> {
         if !key.is_down() {
             return;
         }
+        self.clicked = None;
         let last = self.found().len().saturating_sub(1);
         match key.key.as_str() {
             "arrow_up" => self.selected = self.selected.saturating_sub(1),
@@ -430,14 +535,7 @@ impl<C: Console> Emulator<C> {
             "page_down" => self.selected = (self.selected + 10).min(last),
             "home" => self.selected = 0,
             "end" => self.selected = last,
-            "enter" if key.action == "press" => {
-                let path = self.found().get(self.selected).map(|g| g.path.clone());
-                if let Some(path) = path
-                    && let Err(e) = self.start(&path, cx)
-                {
-                    self.message = Some(e);
-                }
-            }
+            "enter" if key.action == "press" => self.play(cx),
             "backspace" => {
                 self.filter.pop();
                 self.selected = 0;
@@ -459,16 +557,64 @@ impl<C: Console> Emulator<C> {
         cx.redraw();
     }
 
+    /// Starts the game that is selected.
+    fn play(&mut self, cx: &mut Cx<'_>) {
+        let path = self.found().get(self.selected).map(|g| g.path.clone());
+        if let Some(path) = path
+            && let Err(e) = self.start(&path, cx)
+        {
+            self.message = Some(e);
+        }
+    }
+
+    /// The first click on a game selects it and the second plays it: one click
+    /// alone may be meant for the pane.
+    fn mouse_in_list(&mut self, mouse: Mouse, cx: &mut Cx<'_>) {
+        let (top, rows) = (self.top.get(), self.rows.get());
+        let count = self.found().len();
+        match mouse.what {
+            Click::Left => {
+                let row = usize::from(mouse.row).checked_sub(usize::from(ABOVE));
+                let game = row.filter(|r| *r < rows).map(|r| top + r);
+                let game = game.filter(|g| *g < count);
+                let again = game.is_some() && game == self.clicked;
+                self.clicked = game;
+                if let Some(game) = game {
+                    self.selected = game;
+                }
+                if again {
+                    self.clicked = None;
+                    self.play(cx);
+                }
+            }
+            Click::WheelUp | Click::WheelDown => {
+                let top = match mouse.what {
+                    Click::WheelUp => top.saturating_sub(WHEEL),
+                    _ => (top + WHEEL).min(count.saturating_sub(rows)),
+                };
+                self.top.set(top);
+                let last = (top + rows).min(count).max(1) - 1;
+                self.selected = self.selected.clamp(top.min(last), last);
+                self.clicked = None;
+            }
+            _ => return,
+        }
+        cx.redraw();
+    }
+
     fn draw_list(&self, buffer: &mut Buffer) {
         let area = buffer.area;
         let row = |y: u16| Rect::new(0, y, area.width, 1).intersection(area);
         let found = self.found();
-        let head = format!(
+        let mut head = format!(
             " {}  {} of {} games",
             C::INFO.name,
             found.len(),
             self.games.len()
         );
+        for name in self.pads.iter().flat_map(Pads::names) {
+            head.push_str(&format!("   {name}"));
+        }
         Line::from(head).bold().render(row(0), buffer);
         let search = match (self.focus, self.filter.is_empty()) {
             (false, _) => Line::from(" Search: click here first, then type".to_owned()).yellow(),
@@ -479,8 +625,12 @@ impl<C: Console> Emulator<C> {
         };
         search.render(row(1), buffer);
         let rows = usize::from(area.height.saturating_sub(5));
-        let from = self.selected.saturating_sub(rows / 2);
+        // It moves only as far as it has to, so that a row stays under the mouse.
+        let from =
+            (self.top.get().min(self.selected)).max((self.selected + 1).saturating_sub(rows));
         let from = from.min(found.len().saturating_sub(rows));
+        self.top.set(from);
+        self.rows.set(rows);
         for (i, game) in found.iter().enumerate().skip(from).take(rows) {
             let line = Line::from(format!(" {} ", game.name));
             let line = if i == self.selected {
@@ -488,13 +638,14 @@ impl<C: Console> Emulator<C> {
             } else {
                 line
             };
-            line.render(row(3 + (i - from) as u16), buffer);
+            line.render(row(ABOVE + (i - from) as u16), buffer);
         }
         let foot = area.height.saturating_sub(1);
         if let Some(m) = &self.message {
             Line::from(format!(" {m}")).red().render(row(foot), buffer);
         } else {
-            let hints = " type to search   up/down choose   enter play   esc clear";
+            let hints =
+                " type to search   up/down or click choose   enter or click again play   esc clear";
             Line::from(hints).dim().render(row(foot), buffer);
         }
     }
@@ -525,6 +676,7 @@ impl<C: Console> Emulator<C> {
                 "buttons": C::INFO.buttons.iter().filter(|b| self.seen & b.bit != 0).map(|b| b.name).collect::<Vec<_>>(),
             },
             "message": self.message,
+            "controllers": self.pads.as_ref().map(Pads::names),
             "sound": {
                 "device": a.map(|a| &a.device),
                 "devices": audio::devices(),
@@ -572,6 +724,7 @@ impl<C: Console> Block for Emulator<C> {
                 "mute": {"type": "boolean"},
             }))
             .releases()
+            .mouse()
             .closing()
             .method(
                 Method::new("play", "Start the first game with these words in its name. The shortest name wins.")
@@ -629,8 +782,16 @@ impl<C: Console> Block for Emulator<C> {
             pressed: VecDeque::new(),
             sound: Vec::new(),
             message: None,
+            pads: None,
+            pads_held: [0; 2],
+            pads_looks: 0,
+            pads_old: [0; 2],
+            top: Cell::new(0),
+            rows: Cell::new(1),
+            clicked: None,
             focus: false,
             hidden: false,
+            unseen: false,
             keys: VecDeque::new(),
             seen: 0,
         };
@@ -720,6 +881,7 @@ impl<C: Console> Block for Emulator<C> {
             self.keys.push_front((Instant::now(), what));
         }
         match event {
+            Event::Mouse(mouse) if self.running.is_none() => self.mouse_in_list(mouse, cx),
             Event::Shown(shown) => self.shown(shown, cx),
             Event::Key(key) if self.running.is_some() => self.in_game(&key, cx),
             Event::Key(key) => self.in_list(&key, cx),
@@ -727,6 +889,7 @@ impl<C: Console> Block for Emulator<C> {
             Event::Focus(focus) => {
                 self.focus = focus;
                 self.held.clear();
+                self.begin_pads(cx);
                 cx.redraw();
             }
             _ => {}
@@ -735,6 +898,9 @@ impl<C: Console> Block for Emulator<C> {
 
     fn wake(&mut self, cx: &mut Cx<'_>) {
         let frame = Duration::from_secs_f64(1.0 / C::INFO.frames);
+        if self.running.is_none() {
+            return self.pads_in_list(cx);
+        }
         let mut ran = 0;
         while let Some(r) = &mut self.running
             && !r.paused
@@ -744,6 +910,12 @@ impl<C: Console> Block for Emulator<C> {
             r.next += frame;
             self.frame();
             ran += 1;
+        }
+        if self.pads_held.iter().any(|h| h & pads::HOME != 0) {
+            self.leave();
+            self.look();
+            cx.redraw();
+            return self.pads_in_list(cx);
         }
         let now = Instant::now();
         let Some(r) = &mut self.running else { return };
