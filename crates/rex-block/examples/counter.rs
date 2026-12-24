@@ -52,19 +52,23 @@ impl Block for Counter {
     fn spec() -> Spec {
         let integer = json!({"type": "integer"});
         let count = json!({"count": integer});
-        Spec::new("demo.rust.counter", "Counter", "Counts, and remembers.")
-            .options(json!({"start": integer, "step": integer}))
-            .method(
-                Method::new("add", "Add a number, 1 if you do not say.")
-                    .args(json!({"by": integer}))
-                    .returns(count.clone())
-                    .action("add_one", "Counter: Add One", json!({"by": 1})),
-            )
-            .method(Method::new("zero", "Go back to 0.").returns(count).action(
-                "zero",
-                "Counter: Zero",
-                Value::Null,
-            ))
+        Spec::new(
+            "demo.rust.counter",
+            "Counter",
+            "A counter that keeps its value across restarts.",
+        )
+        .options(json!({"start": integer, "step": integer}))
+        .method(
+            Method::new("add", "Add a number (default 1).")
+                .args(json!({"by": integer}))
+                .returns(count.clone())
+                .action("add_one", "Counter: Add One", json!({"by": 1})),
+        )
+        .method(
+            Method::new("zero", "Reset the counter to 0.")
+                .returns(count)
+                .action("zero", "Counter: Reset", Value::Null),
+        )
     }
 
     fn new(options: Options, saved: Option<State>, _: &mut Cx<'_>) -> Result<Self, Error> {

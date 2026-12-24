@@ -86,7 +86,7 @@ impl Plugin {
     }
 }
 
-const NOT_STARTED_BY_A_SERVER: &str = "this is a block plugin: name it in rex.plugin in init.lua (Server 1.1), or start the server with --block-dir (1.0)";
+const NOT_STARTED_BY_A_SERVER: &str = "this is a Rex block plugin and cannot be run directly: add it to init.lua with rex.plugin (Rex 1.1), or start the server with --block-dir (Rex 1.0)";
 
 /// A socket in a directory that only this user can access. Removed on drop.
 struct Socket {

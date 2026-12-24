@@ -417,7 +417,7 @@ impl<C: Console> Emulator<C> {
             for name in &step.buttons {
                 let button = C::INFO.buttons.iter().find(|b| b.name == name);
                 all |= button
-                    .ok_or_else(|| Error::bad_request(format!("no button {name:?}")))?
+                    .ok_or_else(|| Error::bad_request(format!("unknown button {name:?}")))?
                     .bit;
             }
             Ok((all, step.frames.min(MOST)))
@@ -429,7 +429,7 @@ impl<C: Console> Emulator<C> {
     fn playing(&mut self) -> Result<&mut Running<C>, Error> {
         self.running
             .as_mut()
-            .ok_or_else(|| Error::bad_request("no game is on"))
+            .ok_or_else(|| Error::bad_request("no game is running"))
     }
 
     fn frame(&mut self) {
@@ -724,7 +724,7 @@ impl<C: Console> Block for Emulator<C> {
         });
         let ends = C::INFO.extensions.join(", .");
         let roms = format!(
-            "A folder, searched with all below it for .{ends} and .zip, or one such file. Defaults to ~/roms."
+            "A folder to search for .{ends} and .zip files, including subfolders, or a single file. Defaults to ~/roms."
         );
         Spec::new(C::INFO.id, C::INFO.name, "Play the games in a folder.")
             .options(json!({
@@ -828,7 +828,8 @@ impl<C: Console> Block for Emulator<C> {
                 let best = self.found().into_iter().min_by_key(|g| g.name.len());
                 let best = best.map(|g| (g.name.clone(), g.path.clone()));
                 self.filter.clear();
-                let (name, path) = best.ok_or_else(|| Error::not_found("no such game"))?;
+                let (name, path) =
+                    best.ok_or_else(|| Error::not_found("no matching game found"))?;
                 self.start(&path, cx).map_err(Error::bad_request)?;
                 cx.redraw();
                 Ok(json!({"game": name}))
@@ -876,7 +877,8 @@ impl<C: Console> Block for Emulator<C> {
                     serde_json::from_value(args).map_err(Error::bad_request)?;
                 let r = self.playing()?;
                 let bytes = r.console.memory().get(from..from.saturating_add(count));
-                let bytes = bytes.ok_or_else(|| Error::bad_request("there is no such memory"))?;
+                let bytes =
+                    bytes.ok_or_else(|| Error::bad_request("memory address out of range"))?;
                 Ok(json!({"bytes": bytes, "frame": r.total}))
             }
             "status" => Ok(self.status()),

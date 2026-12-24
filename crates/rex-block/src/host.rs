@@ -95,7 +95,7 @@ impl Host {
             .iter()
             .any(|k| k.spec.creator() == spec.creator())
         {
-            return Err(format!("creator name {:?} is there twice", spec.creator()));
+            return Err(format!("creator name {:?} is used twice", spec.creator()));
         }
         self.kinds.push(Kind {
             spec,

@@ -204,7 +204,7 @@ impl Synth {
                 let _ = fs::remove_file(&v.file);
                 *finished += 1;
                 if !status.success() {
-                    *problem = Some(format!("the player ended with {status}"));
+                    *problem = Some(format!("the audio player exited with {status}"));
                 }
                 false
             }
@@ -236,7 +236,7 @@ impl Block for Synth {
         Spec::new(
             "demo.rust.synth",
             "Synth",
-            "Plays notes, and shows their wave.",
+            "Play notes and see their waveform.",
         )
         .options(json!({"mute": {"type": "boolean"}}))
         .method(
@@ -248,7 +248,11 @@ impl Block for Synth {
             .returns(json!({"name": {"type": "string"}, "hertz": {"type": "number"}})),
         )
         .method(
-            Method::new("sound", "How many notes play and have been played.").returns(json!({
+            Method::new(
+                "sound",
+                "Get the number of notes playing now and played in total.",
+            )
+            .returns(json!({
                 "playing": integer, "finished": integer, "problem": {"type": ["string", "null"]},
             })),
         )

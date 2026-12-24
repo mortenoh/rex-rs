@@ -57,7 +57,7 @@ impl Store {
         if let Some(path) = self.path(creator, block)
             && let Err(e) = write(&path.with_extension("old"), state)
         {
-            log::line(&format!("cannot keep the old state: {e}"));
+            log::line(&format!("cannot back up the old state: {e}"));
         }
     }
 

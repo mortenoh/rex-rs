@@ -154,11 +154,11 @@ impl Spec {
         };
         if !name.contains('.') || !name.split('.').all(ok) {
             return Err(format!(
-                "creator name {name:?}: use two or more labels with dots between them, each of a-z, 0-9 and -"
+                "creator name {name:?}: use at least two labels separated by dots, containing only a-z, 0-9 and -"
             ));
         }
         if name.starts_with("com.superlogical.") {
-            return Err(format!("creator name {name:?} belongs to Rex"));
+            return Err(format!("creator name {name:?} is reserved by Rex"));
         }
         if self.title.is_empty() || self.description.is_empty() {
             return Err(format!("{name}: Rex wants a title and a description"));
@@ -197,7 +197,7 @@ impl Spec {
     }
 
     pub fn to_json(&self) -> Value {
-        let screen = Method::new(SCREEN, "Draw the block as text, at a size you choose.")
+        let screen = Method::new(SCREEN, "Render the block as text at the given size.")
             .args(json!({
                 "columns": {"type": "integer", "description": "Defaults to 80."},
                 "rows": {"type": "integer", "description": "Defaults to 24."},

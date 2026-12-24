@@ -28,7 +28,7 @@ impl Block for Clock {
     type State = ();
 
     fn spec() -> Spec {
-        Spec::new("demo.rust.clock", "Clock", "Shows the time.")
+        Spec::new("demo.rust.clock", "Clock", "Show the current time.")
     }
 
     fn new(_: Value, _: Option<()>, cx: &mut Cx<'_>) -> Result<Self, Error> {

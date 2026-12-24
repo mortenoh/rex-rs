@@ -55,7 +55,7 @@ impl Audio {
         let found = wanted.and_then(|w| host.output_devices().ok()?.find(|d| name(d) == w));
         let device = found
             .or_else(|| host.default_output_device())
-            .ok_or("this machine has no sound device")?;
+            .ok_or("this machine has no sound output device")?;
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         if config.sample_format() != SampleFormat::F32 {
             return Err(format!("{} wants another sample format", name(&device)));

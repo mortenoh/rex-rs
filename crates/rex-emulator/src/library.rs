@@ -82,7 +82,7 @@ pub fn load(path: &Path, extensions: &[&str]) -> Result<Vec<u8>, String> {
     };
     let index = (0..zip.len()).find(is_game).ok_or_else(|| {
         text(&format!(
-            "there is no .{} file in it",
+            "the archive contains no .{} file",
             extensions.join(" or .")
         ))
     })?;

@@ -51,7 +51,7 @@ fn small(screen: &Screen) -> Vec<u8> {
 
 fn film<C: Console>(args: &[String]) -> Result<(), String> {
     let [game, out, frames, plan, rest @ ..] = args else {
-        return Err("use: film GAME OUT FRAMES PLAN [FRAME,FRAME]".into());
+        return Err("usage: film GAME OUT FRAMES PLAN [FRAME,FRAME]".into());
     };
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let frames: u32 = frames.parse().map_err(|e| text(&e))?;
@@ -68,7 +68,7 @@ fn film<C: Console>(args: &[String]) -> Result<(), String> {
     for line in fs::read_to_string(plan).map_err(|e| text(&e))?.lines() {
         let n: Vec<u32> = line.split(' ').filter_map(|n| n.parse().ok()).collect();
         let [from, to, bits] = n[..] else {
-            return Err(format!("not a step: {line}"));
+            return Err(format!("invalid step: {line}"));
         };
         let named = NAMES.iter().enumerate();
         let held = named.filter(|(i, _)| bits >> i & 1 != 0);

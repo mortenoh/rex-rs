@@ -107,15 +107,15 @@ impl Block for Runs {
         Spec::new(
             "demo.rust.runs",
             "Runs",
-            "What ran in this session's panes, and for how long.",
+            "List the programs that ran in this session, and for how long.",
         )
-        .options(json!({"keep": {"type": "integer", "description": "How many to remember. Defaults to 200."}}))
+        .options(json!({"keep": {"type": "integer", "description": "The number of programs to remember. Defaults to 200."}}))
         .method(
-            Method::new("list", "The programs that run and that ran, the newest first.")
+            Method::new("list", "List running and finished programs, newest first.")
                 .returns(json!({"runs": {"type": "array", "items": {"type": "object"}}})),
         )
         .method(
-            Method::new("forget", "Forget the programs that ended.")
+            Method::new("forget", "Remove finished programs from the list.")
                 .action("forget", "Runs: Clear", Value::Null),
         )
     }

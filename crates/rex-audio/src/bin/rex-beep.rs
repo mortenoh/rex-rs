@@ -77,15 +77,19 @@ impl Block for Beep {
         Spec::new(
             "demo.rust.beep",
             "Beep",
-            "Plays a tone on each sound device, to find the one you hear.",
+            "Play a test tone on each output device to find the one you hear.",
         )
         .method(
-            Method::new("play", "Play a tone on the device with this name.")
+            Method::new("play", "Play a test tone on the named output device.")
                 .args(json!({"device": string}))
                 .returns(json!({"device": string})),
         )
         .method(
-            Method::new("status", "The devices, and how loud the last tone was.").returns(json!({
+            Method::new(
+                "status",
+                "List the output devices and the level of the last tone.",
+            )
+            .returns(json!({
                 "devices": {"type": "array", "items": string},
                 "playing": {"type": ["string", "null"]},
                 "loudest": {"type": "number"}, "said": string,

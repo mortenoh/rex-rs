@@ -188,7 +188,7 @@ impl<W: Write> Server<W> {
     fn line(&mut self, line: &str) -> io::Result<bool> {
         log::line(&format!("< {line}"));
         let Ok(mut m) = serde_json::from_str::<Value>(line) else {
-            log::line("not understood");
+            log::line("invalid message");
             return Ok(true);
         };
         let kind = m["type"].as_str().unwrap_or_default().to_owned();
@@ -270,7 +270,7 @@ impl<W: Write> Server<W> {
                 Reply::Payload(_) => Ok(Value::Null),
                 Reply::Error(e) => Err(e),
             },
-            _ => Err(Error::internal("no answer")),
+            _ => Err(Error::internal("the block did not respond")),
         };
         self.reply(&id, result)?;
         self.tell(out)
@@ -337,7 +337,7 @@ impl<W: Write> Server<W> {
         let token = m["token"]
             .as_str()
             .and_then(from_base64url)
-            .ok_or_else(|| Error::bad_request("the token is not base64"))?;
+            .ok_or_else(|| Error::bad_request("the token is not valid base64"))?;
         let side = |name: &str| m["size"][name].as_u64().unwrap_or(0) as u16;
         let room = Room {
             columns: side("columns"),
@@ -585,7 +585,7 @@ fn read_frame(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     from.read_exact(&mut head)?;
     let size = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
     if size > MAX_FRAME {
-        return Err(io::Error::other("a frame is too large"));
+        return Err(io::Error::other("the frame is too large"));
     }
     let mut bytes = vec![0; size];
     from.read_exact(&mut bytes)?;

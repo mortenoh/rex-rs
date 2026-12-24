@@ -288,7 +288,7 @@ fn json<C: Learner>(run: &Run<C>) -> String {
 /// the number of seconds per game, and optional words to filter games by name.
 pub fn run<C: Learner>(args: &[String]) {
     let [from, out, seconds, words @ ..] = args else {
-        eprintln!("use: learn FOLDER OUT SECONDS [WORDS]");
+        eprintln!("usage: learn FOLDER OUT SECONDS [WORDS]");
         return;
     };
     let out = Path::new(out);
@@ -324,7 +324,7 @@ pub fn run<C: Learner>(args: &[String]) {
                 .copied()
                 .find(|q| learn(&console, *q, short).is_some_and(|l| agrees(&console, &l.best)))
                 .unwrap_or((false, false));
-            let none = "the processor stops before the first picture";
+            let none = "the CPU halted before the first screen";
             let mut l = learn(&console, quick, time).ok_or(none)?;
             let mut same = agrees(&console, &l.best);
             // A run that matched in the short test can still diverge later.
