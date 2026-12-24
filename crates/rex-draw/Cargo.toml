@@ -1,0 +1,18 @@
+[package]
+name = "rex-draw"
+description = "Shapes and charts for Rex terminal blocks (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+jiff = { version = "1.1", features = ["serde"] }
+rex-block = { path = "../rex-block", version = "0.1.0" }
+serde.workspace = true
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+
+[lints]
+workspace = true

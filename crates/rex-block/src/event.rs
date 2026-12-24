@@ -45,6 +45,9 @@ pub enum Click {
     Release,
     WheelUp,
     WheelDown,
+    /// The mouse moved to another cell. Requires
+    /// [`Spec::mouse_movement`](crate::Spec::mouse_movement).
+    Move,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

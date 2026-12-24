@@ -1,0 +1,18 @@
+[package]
+name = "rex-plot"
+description = "A chart block for the Rex terminal that scripts and agents can send data to (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+jiff = "1.1"
+rex-block = { path = "../rex-block", version = "0.1.0" }
+rex-draw = { path = "../rex-draw", version = "0.1.0" }
+serde.workspace = true
+
+[lints]
+workspace = true

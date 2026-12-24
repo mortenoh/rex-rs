@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use ratatui::layout::Rect;
 
 /// The space available to a block.
@@ -55,7 +56,8 @@ impl Picture {
         if bytes == 0 || self.rgb.len() != bytes || self.area.is_empty() {
             return None;
         }
-        let data = base64(&self.rgb);
+        // Level 1 is fast enough for animations. Charts shrink to a few percent.
+        let data = base64(&compress_to_vec_zlib(&self.rgb, 1));
         let mut out = format!("\x1b[{};{}H", self.area.y + 1, self.area.x + 1);
         let pieces = data.as_bytes().chunks(PIECE);
         let last = pieces.len() - 1;
@@ -64,7 +66,7 @@ impl Picture {
             if i == 0 {
                 let _ = write!(
                     out,
-                    "a=T,f=24,i=1,p=1,z=-1,C=1,q={},s={},v={},c={},r={},",
+                    "a=T,f=24,o=z,i=1,p=1,z=-1,C=1,q={},s={},v={},c={},r={},",
                     if ask_for_answer { 0 } else { 1 },
                     self.width,
                     self.height,
@@ -146,9 +148,15 @@ mod tests {
 
     #[test]
     fn large_pictures_go_in_pieces() {
-        let picture = Picture::new(Rect::new(2, 1, 10, 5), 64, 64);
+        let mut picture = Picture::new(Rect::new(2, 1, 10, 5), 60, 60);
+        // Noise, which cannot be compressed.
+        let mut noise = 1u32;
+        picture.rgb.fill_with(|| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (noise >> 24) as u8
+        });
         let out = picture.escape(true).unwrap();
-        assert!(out.starts_with("\x1b[2;3H\x1b_Ga=T,f=24,i=1,"));
+        assert!(out.starts_with("\x1b[2;3H\x1b_Ga=T,f=24,o=z,i=1,"));
         assert_eq!(out.matches("m=1;").count(), 3);
         assert_eq!(out.matches("m=0;").count(), 1);
     }

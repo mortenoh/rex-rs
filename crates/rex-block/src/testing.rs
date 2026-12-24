@@ -50,6 +50,7 @@ use serde_json::{Value, json};
 use crate::picture::from_base64url;
 use crate::pipes::{self, Arrived, RESIZED, TYPED};
 use crate::{Picture, Plugin, Room, Store};
+use miniz_oxide::inflate::decompress_to_vec_zlib;
 
 /// How long to wait before a test fails.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -410,6 +411,14 @@ impl Pane {
         }
     }
 
+    /// Moves the mouse to a cell without clicking. Blocks receive this only if they
+    /// requested mouse movement.
+    pub fn point(&self, column: u16, row: u16) {
+        if self.screen(|s| s.movement).unwrap_or(false) {
+            self.mouse(35, column, row, true);
+        }
+    }
+
     fn mouse(&self, button: u16, column: u16, row: u16, down: bool) {
         let end = if down { 'M' } else { 'm' };
         let text = format!("\x1b[<{button};{};{}{end}", column + 1, row + 1);
@@ -602,6 +611,7 @@ struct Screen {
     drawings: u64,
     releases: bool,
     mouse: bool,
+    movement: bool,
     stalled: bool,
     picture: Option<Coded>,
     coming: Option<Coded>,
@@ -627,6 +637,7 @@ impl Screen {
             drawings: 0,
             releases: false,
             mouse: false,
+            movement: false,
             stalled: false,
             picture: None,
             coming: None,
@@ -653,11 +664,12 @@ impl Screen {
 
     fn picture(&mut self) -> Option<Picture> {
         let coded = self.picture.as_ref()?;
+        let data = from_base64url(&coded.data).expect("a picture in base64");
         Some(Picture {
             area: coded.area,
             width: coded.width,
             height: coded.height,
-            rgb: from_base64url(&coded.data).expect("a picture in base64"),
+            rgb: decompress_to_vec_zlib(&data).expect("a compressed picture"),
         })
     }
 
@@ -738,6 +750,9 @@ impl Screen {
             ("2", b'J') => self.clear(),
             ("=11;1", b'u') => self.releases = true,
             (_, b'h') if params.contains("1000") => self.mouse = true,
+            (_, b'h') if params.contains("1003") => {
+                (self.mouse, self.movement) = (true, true);
+            }
             ("?2026", b'l') => self.drawings += 1,
             _ => {}
         }

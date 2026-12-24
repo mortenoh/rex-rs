@@ -43,6 +43,8 @@ const BEGIN: &str = "\x1b[?1049;2004;1004h\x1b[?25;7l\x1b[=1;1u\x1b[2J";
 const RELEASES: &str = "\x1b[=11;1u";
 /// Report mouse buttons and scrolling, with numeric cell positions.
 const MOUSE: &str = "\x1b[?1000;1006h";
+/// The same, plus movement without a pressed button.
+const MOVEMENT: &str = "\x1b[?1003;1006h";
 const DRAW: &str = "\x1b[?2026h";
 const DRAWN: &str = "\x1b[?2026l";
 
@@ -357,8 +359,10 @@ impl<W: Write> Server<W> {
         if self.host.wants_releases(block) {
             begin.push_str(RELEASES);
         }
-        if self.host.wants_mouse(block) {
-            begin.push_str(MOUSE);
+        match self.host.wants_mouse(block) {
+            (_, true) => begin.push_str(MOVEMENT),
+            (true, _) => begin.push_str(MOUSE),
+            _ => {}
         }
         socket
             .write_all(begin.as_bytes())

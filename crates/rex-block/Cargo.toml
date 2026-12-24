@@ -11,6 +11,7 @@ keywords = ["rex", "terminal", "plugin", "ratatui", "tui"]
 categories = ["command-line-interface", "api-bindings"]
 
 [dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 ratatui = { version = "0.30", default-features = false }
 rustix = { version = "1", features = ["event"] }
 serde.workspace = true

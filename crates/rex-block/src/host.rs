@@ -154,9 +154,9 @@ impl Host {
         })
     }
 
-    pub(crate) fn wants_mouse(&self, id: &str) -> bool {
+    pub(crate) fn wants_mouse(&self, id: &str) -> (bool, bool) {
         let live = self.blocks.get(id);
-        live.is_some_and(|l| self.kinds[l.kind].spec.wants_mouse())
+        live.map_or((false, false), |l| self.kinds[l.kind].spec.wants_mouse())
     }
 
     /// The blocks that want to be notified when their pane is closed.

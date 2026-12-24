@@ -83,6 +83,7 @@ fn mouse(params: &str, down: bool) -> Option<Event> {
         (0, true) => Click::Left,
         (1, true) => Click::Middle,
         (2, true) => Click::Right,
+        (32..=35, true) => Click::Move,
         (64, true) => Click::WheelUp,
         (65, true) => Click::WheelDown,
         _ => return None,
@@ -212,16 +213,18 @@ mod tests {
     fn knows_the_mouse() {
         let at = |what, column, row| Event::Mouse(Mouse { what, column, row });
         assert_eq!(
-            Input::default().feed(b"\x1b[<0;12;5M\x1b[<0;12;5m\x1b[<65;1;1M\x1b[<16;300;2M"),
+            Input::default()
+                .feed(b"\x1b[<0;12;5M\x1b[<0;12;5m\x1b[<65;1;1M\x1b[<16;300;2M\x1b[<35;2;3M"),
             [
                 at(Click::Left, 11, 4),
                 at(Click::Release, 11, 4),
                 at(Click::WheelDown, 0, 0),
                 at(Click::Left, 299, 1),
+                at(Click::Move, 1, 2),
             ]
         );
         assert_eq!(
-            Input::default().feed(b"\x1b[<0;0;0M\x1b[<0;1M\x1b[<35;1;1M"),
+            Input::default().feed(b"\x1b[<0;0;0M\x1b[<0;1M\x1b[<99;1;1M"),
             []
         );
     }

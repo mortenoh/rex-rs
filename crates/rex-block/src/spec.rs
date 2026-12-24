@@ -45,6 +45,7 @@ pub struct Spec {
     releases: bool,
     closing: bool,
     mouse: bool,
+    movement: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +71,7 @@ impl Spec {
             releases: false,
             closing: false,
             mouse: false,
+            movement: false,
         }
     }
 
@@ -87,8 +89,16 @@ impl Spec {
         self
     }
 
-    pub(crate) fn wants_mouse(&self) -> bool {
-        self.mouse
+    /// Like [`Spec::mouse`], and also reports every movement of the mouse over the
+    /// block, for example to show details under the pointer.
+    pub fn mouse_movement(mut self) -> Self {
+        (self.mouse, self.movement) = (true, true);
+        self
+    }
+
+    /// Whether the block wants mouse clicks, and whether it wants movement too.
+    pub(crate) fn wants_mouse(&self) -> (bool, bool) {
+        (self.mouse, self.movement)
     }
 
     /// Sends [`Event::Shown`](crate::Event::Shown) also when the user closes the pane
