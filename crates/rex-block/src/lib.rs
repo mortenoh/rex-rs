@@ -18,6 +18,7 @@ pub mod screen;
 mod serve;
 mod spec;
 mod store;
+pub mod testing;
 pub mod wire;
 
 pub use block::{Block, Cx};

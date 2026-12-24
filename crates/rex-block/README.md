@@ -76,6 +76,22 @@ Sound plays on the machine where the server runs.
 To see every message, set `REX_BLOCK_LOG` to the name of a file. It can hold what
 you type into the block.
 
+## Test it
+
+`rex_block::testing` is a stand-in for Rex. A test opens a pane, types, clicks,
+closes it and reads the screen, and no server is needed:
+
+```rust,ignore
+let rex = Rex::start(Plugin::new().block::<Counter>());
+let pane = rex.open("demo.rust.counter", json!({"start": 3}));
+pane.key("arrow_up");
+pane.wait_for("4");
+rex.restart();
+pane.wait_for("4");
+```
+
+It speaks the protocol as it was seen, so try a block in Rex too.
+
 ## License
 
 MIT or Apache-2.0, as you choose.

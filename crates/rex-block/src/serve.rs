@@ -30,7 +30,7 @@ const ALONE: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(2);
 
 /// A program with one or more block types.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Plugin {
     add: Vec<Add>,
 }
@@ -47,15 +47,21 @@ impl Plugin {
         self
     }
 
+    pub(crate) fn host(&self, store: Store) -> Result<Host, String> {
+        let mut host = Host::new(store);
+        for add in &self.add {
+            add(&mut host)?;
+        }
+        Ok(host)
+    }
+
     /// Runs until the server goes away or stops the program.
     pub fn serve(self) -> io::Result<()> {
-        let mut host = Host::new(Store::from_env());
-        for add in self.add {
-            add(&mut host).map_err(|e| {
-                log::line(&e);
-                io::Error::new(ErrorKind::InvalidInput, e)
-            })?;
-        }
+        let host = self.host(Store::from_env()).map_err(|e| {
+            log::line(&e);
+            io::Error::new(ErrorKind::InvalidInput, e)
+        });
+        let mut host = host?;
         if let Ok(numbers) = env::var(pipes::PIPES) {
             let result = pipes::serve(&numbers, host);
             if let Err(e) = &result {

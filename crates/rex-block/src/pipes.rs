@@ -31,8 +31,8 @@ const SLOW: Duration = Duration::from_secs(5);
 /// The first byte on a data socket; the token follows.
 const TERMINAL: u8 = 1;
 /// The kinds of frames that come back on it.
-const TYPED: u8 = 1;
-const RESIZED: u8 = 2;
+pub(crate) const TYPED: u8 = 1;
+pub(crate) const RESIZED: u8 = 2;
 const MAX_FRAME: usize = 16 << 20;
 
 /// Alternate screen, bracketed paste, focus, no cursor, no wrap, clear keys.
@@ -44,7 +44,7 @@ const MOUSE: &str = "\x1b[?1000;1006h";
 const DRAW: &str = "\x1b[?2026h";
 const DRAWN: &str = "\x1b[?2026l";
 
-enum Arrived {
+pub(crate) enum Arrived {
     Line(String),
     /// The server closed its end.
     Gone,
@@ -116,16 +116,16 @@ pub fn serve(pipes: &str, host: Host) -> io::Result<()> {
     let mut fds = pipes.split(',');
     let input = open(fds.next(), false)?;
     let output = open(fds.next(), true)?;
-    run(input, output, host, true)
+    run(input, output, host, true, channel())
 }
 
-fn run(
+pub(crate) fn run(
     input: impl Read + Send + 'static,
     out: impl Write,
     host: Host,
     may_watch: bool,
+    (arrive, arrivals): (Sender<Arrived>, Receiver<Arrived>),
 ) -> io::Result<()> {
-    let (arrive, arrivals) = channel();
     let lines = arrive.clone();
     thread::spawn(move || {
         for line in BufReader::new(input).lines() {
@@ -745,7 +745,7 @@ mod tests {
             let mut host = Host::new(Store::none());
             host.add::<Last>().unwrap();
             host.add::<Watched>().unwrap();
-            run(input, output, host, false).unwrap();
+            run(input, output, host, false, channel()).unwrap();
         });
         let mut hear = BufReader::new(hear);
         let mut next = || {
