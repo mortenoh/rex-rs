@@ -14,7 +14,16 @@ struct Shared {
     /// The loudest value given to the device since the last look.
     peak: f32,
     problem: Option<String>,
+    /// How many samples it waited for while there was sound.
+    missed: u64,
+    gaps: u64,
+    /// Waits until so many samples are there, at the start and after a gap.
+    cushion: usize,
+    filling: bool,
 }
+
+/// In seconds. A program that is late by less than this is not heard.
+const CUSHION: f64 = 0.08;
 
 pub struct Audio {
     shared: Arc<Mutex<Shared>>,
@@ -54,7 +63,11 @@ impl Audio {
         let config = config.config();
         let channels = usize::from(config.channels);
         let rate = f64::from(config.sample_rate);
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let shared = Arc::new(Mutex::new(Shared {
+            cushion: (rate * CUSHION) as usize,
+            filling: true,
+            ..Shared::default()
+        }));
         let (play, fail) = (shared.clone(), shared.clone());
         let stream = device
             .build_output_stream::<f32, _, _>(
@@ -71,6 +84,11 @@ impl Audio {
             device: name(&device),
             rate,
         })
+    }
+
+    /// How many samples should wait, for a program that makes them as it goes.
+    pub fn cushion(&self) -> usize {
+        lock(&self.shared).cushion
     }
 
     /// How many samples wait to be played.
@@ -95,7 +113,9 @@ impl Audio {
     pub fn tone(&self, hertz: f32, seconds: f32, volume: f32) {
         let count = (self.rate as f32 * seconds) as usize;
         let rate = self.rate as f32;
-        lock(&self.shared).queue.extend((0..count).map(|i| {
+        let mut s = lock(&self.shared);
+        s.filling = false;
+        s.queue.extend((0..count).map(|i| {
             let t = i as f32 / rate;
             let fade = 1.0 - i as f32 / count as f32;
             [(t * hertz * std::f32::consts::TAU).sin() * fade * volume * 0.5; 2]
@@ -111,6 +131,12 @@ impl Audio {
         lock(&self.shared).played
     }
 
+    /// How often the sound ran out, and the samples that were missing.
+    pub fn gaps(&self) -> (u64, u64) {
+        let s = lock(&self.shared);
+        (s.gaps, s.missed)
+    }
+
     pub fn problem(&self) -> Option<String> {
         lock(&self.shared).problem.clone()
     }
@@ -118,13 +144,21 @@ impl Audio {
 
 /// The first two channels are left and right. A device with one gets both.
 fn fill(s: &mut Shared, out: &mut [f32], channels: usize) {
+    s.filling &= s.queue.len() < s.cushion;
     for frame in out.chunks_mut(channels.max(1)) {
-        if let Some(v) = s.queue.pop_front() {
+        let next = if s.filling { None } else { s.queue.pop_front() };
+        if let Some(v) = next {
             s.last = v;
             s.played += 1;
         } else {
             // Fades out where there is nothing, and does not click.
             s.last = s.last.map(|v| v * 0.995);
+            if s.played > 0 {
+                s.missed += 1;
+                s.gaps += u64::from(!s.filling);
+            }
+            // One pause is less bad than many short ones.
+            s.filling = true;
         }
         let [left, right] = s.last;
         s.peak = s.peak.max(left.abs()).max(right.abs());
@@ -142,6 +176,27 @@ fn fill(s: &mut Shared, out: &mut [f32], channels: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fills_the_cushion_before_it_goes_on() {
+        let mut s = Shared {
+            cushion: 3,
+            filling: true,
+            ..Shared::default()
+        };
+        let mut out = [0.0; 2];
+        s.queue.extend([[0.5; 2]; 2]);
+        fill(&mut s, &mut out, 1);
+        assert_eq!((s.played, s.gaps, s.missed), (0, 0, 0));
+        s.queue.push_back([0.5; 2]);
+        fill(&mut s, &mut out, 1);
+        assert_eq!((s.played, out[1]), (2, 0.5));
+        fill(&mut s, &mut out, 1);
+        assert_eq!((s.played, s.gaps, s.missed), (3, 1, 1));
+        s.queue.push_back([0.5; 2]);
+        fill(&mut s, &mut out, 1);
+        assert_eq!((s.played, s.gaps, s.missed), (3, 1, 3));
+    }
 
     #[test]
     fn plays_on_two_channels_and_fades_at_the_end() {

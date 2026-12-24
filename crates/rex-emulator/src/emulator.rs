@@ -451,7 +451,7 @@ impl<C: Console> Emulator<C> {
         if let Some(audio) = &self.audio {
             // Two clocks never agree: a little faster when few samples wait,
             // a little slower when there are many.
-            let target = audio.rate * 0.06;
+            let target = audio.cushion() as f64;
             let off = (target - audio.waiting() as f64) / target;
             r.console
                 .set_rate(audio.rate * (1.0 + off.clamp(-1.0, 1.0) * 0.005));
@@ -689,6 +689,8 @@ impl<C: Console> Emulator<C> {
                 "devices": audio::devices(),
                 "played": a.map_or(0, Audio::played),
                 "loudest": r.map_or(0.0, |r| r.loudest),
+                "gaps": a.map(Audio::gaps),
+                "waiting": a.map(Audio::waiting),
                 "to_device": a.map_or(0.0, Audio::peak),
                 "volume": self.state.volume,
                 "muted": self.mute || self.state.muted,
