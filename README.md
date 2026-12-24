@@ -19,6 +19,7 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 | [`rex-map`](crates/rex-map/README.md) | A block that shows GeoJSON files as maps, colored by values |
 | [`rex-music`](crates/rex-music/README.md) | A music player block with a spectrum |
 | [`rex-shader`](crates/rex-shader/README.md) | A block that shows shaders while you write them |
+| [`rex-git`](crates/rex-git/README.md) | A Git block in the style of lazygit |
 
 Run the tests with `cargo test --workspace`. On Linux, install the ALSA and udev
 development packages first (`libasound2-dev` and `libudev-dev` on Debian).

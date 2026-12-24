@@ -1622,6 +1622,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-git"
+version = "0.1.0"
+dependencies = [
+ "rex-block",
+ "rex-widgets",
+ "serde",
+]
+
+[[package]]
 name = "rex-gpu"
 version = "0.1.0"
 dependencies = [
