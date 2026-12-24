@@ -1,0 +1,17 @@
+[package]
+name = "rex-gpu"
+description = "Run fragment shaders on the GPU and get the pixels, for Rex terminal blocks (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[dependencies]
+pollster = "0.4"
+wgpu = { version = "31.0.1", default-features = false, features = ["glsl", "metal", "naga-ir", "std", "vulkan", "wgsl"] }
+
+[lints]
+workspace = true

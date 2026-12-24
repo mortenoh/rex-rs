@@ -1,0 +1,20 @@
+[package]
+name = "rex-shader"
+description = "A block for the Rex terminal that shows shaders while you write them (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[dependencies]
+png = "0.18"
+rex-block = { path = "../rex-block" }
+rex-gpu = { path = "../rex-gpu" }
+rex-widgets = { path = "../rex-widgets" }
+serde.workspace = true
+
+[lints]
+workspace = true
