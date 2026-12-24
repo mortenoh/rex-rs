@@ -1,4 +1,4 @@
-//! Draws the console's screen in a pane as pixels, half blocks or text characters.
+//! Draws the screen of a game in a pane as pixels, half blocks or text characters.
 
 use rex_block::ratatui::buffer::Buffer;
 use rex_block::ratatui::layout::Rect;
@@ -6,13 +6,37 @@ use rex_block::ratatui::style::Color;
 use rex_block::{Picture, Room};
 use serde::{Deserialize, Serialize};
 
-use crate::Screen;
+/// A frame of video, with three bytes per pixel.
+pub struct Screen {
+    pub width: usize,
+    pub height: usize,
+    /// The aspect ratio on a television. Pixels are not necessarily square.
+    pub shape: f64,
+    pub rgb: Vec<u8>,
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+impl Screen {
+    /// Creates a black frame.
+    pub fn new(width: usize, height: usize, shape: f64) -> Self {
+        Self {
+            width,
+            height,
+            shape,
+            rgb: vec![0; width * height * 3],
+        }
+    }
+}
+
+/// How to draw a screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum View {
+    /// Real pixels.
+    #[default]
     Pixels,
+    /// Two colored pixels per character.
     Blocks,
+    /// Colored letters.
     Letters,
 }
 
@@ -20,6 +44,7 @@ pub enum View {
 const LETTERS: &[u8] = b" .:-=+*#%@";
 
 impl View {
+    /// The next way to draw, for a key that switches through them.
     pub fn next(self) -> Self {
         match self {
             Self::Pixels => Self::Blocks,
@@ -48,6 +73,7 @@ fn place(shape: f64, area: Rect, cell: (u16, u16)) -> Rect {
     )
 }
 
+/// The screen as large as fits in the area, for [`View::Pixels`].
 pub fn picture(screen: Screen, area: Rect, room: Room) -> Picture {
     let place = place(screen.shape, area, (room.cell_width, room.cell_height));
     let mut p = Picture::new(place, screen.width as u32, screen.height as u32);
@@ -73,6 +99,7 @@ fn mean(screen: &Screen, x: usize, y: usize, columns: usize, rows: usize) -> [u8
     sum.map(|s| (s / count.max(1)) as u8)
 }
 
+/// Draws the screen with characters, for the other views.
 pub fn cells(screen: &Screen, area: Rect, view: View, buffer: &mut Buffer) {
     let place = place(screen.shape, area, (1, 2)).intersection(buffer.area);
     let (columns, rows) = (usize::from(place.width), usize::from(place.height));

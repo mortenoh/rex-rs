@@ -1,4 +1,5 @@
 use rex_block::serde_json::{Value, json};
+use rex_game::Screen;
 
 /// Properties shared by all games of a console.
 pub struct Info {
@@ -27,27 +28,6 @@ pub struct Button {
     /// Key names as used by Rex, such as `arrow_up` and `key_x`. Escape, Space, R, V, M,
     /// O, - and + are reserved for the emulator block.
     pub keys: &'static [&'static str],
-}
-
-/// A frame of video, with three bytes per pixel.
-pub struct Screen {
-    pub width: usize,
-    pub height: usize,
-    /// The aspect ratio on a television. Pixels are not necessarily square.
-    pub shape: f64,
-    pub rgb: Vec<u8>,
-}
-
-impl Screen {
-    /// Creates a black frame.
-    pub fn new(width: usize, height: usize, shape: f64) -> Self {
-        Self {
-            width,
-            height,
-            shape,
-            rgb: vec![0; width * height * 3],
-        }
-    }
 }
 
 /// A console with a game loaded.

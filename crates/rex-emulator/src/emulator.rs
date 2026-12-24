@@ -13,13 +13,13 @@ use rex_block::ratatui::widgets::Widget;
 use rex_block::serde_json::{self, Value, json};
 use rex_block::{Block, Cx, Error, Event, Key, Method, Picture, Plugin, Room, Spec};
 use rex_game::pads::{self as buttons, names_of};
+use rex_game::view::{self, View};
 use rex_game::{Controllers, Held, Pace, Sound, Speaker};
 use rex_widgets::{Action, List};
 use serde::{Deserialize, Serialize};
 
 use crate::library::{self, Game};
 use crate::pads;
-use crate::view::{self, View};
 use crate::{Console, Screen};
 
 /// The number of recent keys reported by the `status` method.
