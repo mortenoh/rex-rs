@@ -4,66 +4,13 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 use std::{env, thread};
 
+use rex_block::Job;
 use rex_block::serde_json::{self, Map, Value};
 
 pub type Rows = Vec<Map<String, Value>>;
-
-/// Work in the background. Dropping it cancels the query.
-pub struct Job<T> {
-    result: Receiver<Result<T, String>>,
-    child: Arc<Mutex<Option<Child>>>,
-    started: Instant,
-}
-
-impl<T: Send + 'static> Job<T> {
-    pub fn new(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
-        Self::with_child(Arc::default(), work)
-    }
-
-    fn with_child(
-        child: Arc<Mutex<Option<Child>>>,
-        work: impl FnOnce() -> Result<T, String> + Send + 'static,
-    ) -> Self {
-        let (sender, result) = channel();
-        thread::spawn(move || {
-            // Fails only if the job was dropped, and then nobody needs the result.
-            let _ = sender.send(work());
-        });
-        Self {
-            result,
-            child,
-            started: Instant::now(),
-        }
-    }
-
-    /// Returns the result once, when it is ready.
-    pub fn poll(&self) -> Option<Result<T, String>> {
-        match self.result.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("the query stopped unexpectedly".into())),
-        }
-    }
-
-    pub fn age(&self) -> Duration {
-        self.started.elapsed()
-    }
-}
-
-impl<T> Drop for Job<T> {
-    fn drop(&mut self) {
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(child) = child.as_mut() {
-            // Fails if the process has already ended.
-            let _ = child.kill();
-        }
-    }
-}
 
 /// Rex may have been started without the search path of a login shell, so also look in
 /// the usual places.
@@ -81,7 +28,15 @@ fn program() -> Option<PathBuf> {
 pub fn query(sql: String) -> Job<Rows> {
     let child = Arc::new(Mutex::new(None));
     let slot = child.clone();
-    Job::with_child(child, move || run(&sql, &slot))
+    Job::new(move || run(&sql, &slot)).on_drop(move || stop(&child))
+}
+
+fn stop(child: &Mutex<Option<Child>>) {
+    let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(child) = child.as_mut() {
+        // Fails if the process has already ended.
+        let _ = child.kill();
+    }
 }
 
 fn run(sql: &str, slot: &Mutex<Option<Child>>) -> Result<Rows, String> {
@@ -131,6 +86,8 @@ fn short(errors: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     fn wait<T: Send + 'static>(job: &Job<T>) -> Result<T, String> {
@@ -158,26 +115,17 @@ mod tests {
     }
 
     #[test]
-    fn dropping_a_job_ends_its_process() {
-        let job = query("SELECT count(*) FROM range(1000000000000) a, range(1000) b".into());
-        let child = job.child.clone();
+    fn a_query_can_be_stopped() {
+        let sql = "SELECT count(*) FROM range(1000000000000) a, range(1000) b";
+        let child = Arc::new(Mutex::new(None));
+        let slot = child.clone();
+        let worker = thread::spawn(move || run(sql, &slot));
+        let begin = Instant::now();
         while child.lock().unwrap().is_none() {
-            assert!(job.age() < Duration::from_secs(20));
+            assert!(begin.elapsed() < Duration::from_secs(20));
             thread::sleep(Duration::from_millis(5));
         }
-        drop(job);
-        let end = Instant::now() + Duration::from_secs(10);
-        while child
-            .lock()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .try_wait()
-            .unwrap()
-            .is_none()
-        {
-            assert!(Instant::now() < end, "it still runs");
-            thread::sleep(Duration::from_millis(5));
-        }
+        stop(&child);
+        assert!(worker.join().unwrap().is_err());
     }
 }

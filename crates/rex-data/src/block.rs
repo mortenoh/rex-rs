@@ -7,12 +7,12 @@ use rex_block::ratatui::layout::Rect;
 use rex_block::ratatui::style::{Color, Style};
 use rex_block::ratatui::text::Span;
 use rex_block::serde_json::{self, Value, json};
-use rex_block::{Block, Click, Cx, Error, Event, Key, Method, Mouse, Picture, Room, Spec};
+use rex_block::{Block, Click, Cx, Error, Event, Job, Key, Method, Mouse, Picture, Room, Spec};
 use rex_draw::{Theme, scale};
 use rex_widgets::{Action, Cell, Column, Field as Input, List, Table};
 use serde::{Deserialize, Serialize};
 
-use crate::duck::{self, Job, Rows};
+use crate::duck::{self, Rows};
 use crate::files;
 use crate::histogram::{self, Drawing};
 use crate::sql::{self, Field, Filter, Source, Type};

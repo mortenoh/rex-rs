@@ -1,12 +1,14 @@
 # rex-draw
 
-Shapes and charts for [Rex](https://www.superlogical.com/rex) blocks.
+Shapes, charts and maps for [Rex](https://www.superlogical.com/rex) blocks.
 
 - `Canvas` draws anti-aliased lines, polygons, circles, bars and images, and returns a
   `Picture` for `Block::picture`.
 - `Chart` draws line, area, scatter and bar charts with number, time or category axes.
   It also handles zooming and a cursor that shows the values at a position.
 - `Ranking` draws horizontal bars, one per row, with room for long names.
+- `Map` draws areas, lines and places from longitudes and latitudes, colored by amounts,
+  with a legend, names and zooming.
 - `scale` calculates round tick values and formats numbers and times.
 
 Only the marks and grid lines are pixels. Titles, labels and values are normal terminal

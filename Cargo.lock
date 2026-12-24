@@ -1118,6 +1118,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-map"
+version = "0.1.0"
+dependencies = [
+ "rex-block",
+ "rex-draw",
+ "rex-widgets",
+ "serde",
+]
+
+[[package]]
 name = "rex-plot"
 version = "0.1.0"
 dependencies = [

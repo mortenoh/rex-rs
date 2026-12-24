@@ -1,0 +1,18 @@
+[package]
+name = "rex-map"
+description = "A block for the Rex terminal that shows GeoJSON files as maps (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+rex-block = { path = "../rex-block", version = "0.1.0" }
+rex-draw = { path = "../rex-draw", version = "0.1.0" }
+rex-widgets = { path = "../rex-widgets", version = "0.1.0" }
+serde.workspace = true
+
+[lints]
+workspace = true

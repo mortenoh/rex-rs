@@ -1,6 +1,6 @@
 [package]
 name = "rex-draw"
-description = "Shapes and charts for Rex terminal blocks (unofficial)"
+description = "Shapes, charts and maps for Rex terminal blocks (unofficial)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

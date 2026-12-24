@@ -66,6 +66,35 @@ impl Canvas {
         }
     }
 
+    /// Fills a shape that may have holes, and draws a border around all of its rings.
+    pub fn shape(&mut self, rings: &[Vec<(f32, f32)>], fill: Color, border: Option<(f32, Color)>) {
+        let mut b = PathBuilder::new();
+        for ring in rings {
+            let Some((first, rest)) = ring.split_first() else {
+                continue;
+            };
+            b.move_to(first.0, first.1);
+            for p in rest {
+                b.line_to(p.0, p.1);
+            }
+            b.close();
+        }
+        let Some(path) = b.finish() else { return };
+        let no_change = Transform::identity();
+        let color = paint(fill, 1.0);
+        self.pixels
+            .fill_path(&path, &color, FillRule::EvenOdd, no_change, None);
+        if let Some((width, color)) = border {
+            let stroke = Stroke {
+                width,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            self.pixels
+                .stroke_path(&path, &paint(color, 1.0), &stroke, no_change, None);
+        }
+    }
+
     pub fn circle(&mut self, x: f32, y: f32, radius: f32, color: Color) {
         if let Some(path) = PathBuilder::from_circle(x, y, radius) {
             self.fill(&path, color, 1.0);
@@ -204,6 +233,23 @@ mod tests {
         assert_eq!(pixel(&p, 16, 20), [0, 255, 0]);
         assert_eq!(pixel(&p, 27, 30), [0, 0, 255]);
         assert_eq!(pixel(&p, 27, 8), [0, 0, 0]);
+    }
+
+    #[test]
+    fn a_shape_can_have_a_hole() {
+        let mut c = canvas();
+        let square = |a: f32, b: f32| vec![(a, a), (b, a), (b, b), (a, b)];
+        let border = Some((2.0, [0, 0, 255]));
+        c.shape(
+            &[square(2.0, 30.0), square(10.0, 22.0)],
+            [255, 0, 0],
+            border,
+        );
+        c.shape(&[Vec::new()], [255; 3], border);
+        let p = c.finish();
+        assert_eq!(pixel(&p, 6, 16), [255, 0, 0]);
+        assert_eq!(pixel(&p, 16, 16), [0, 0, 0]);
+        assert_eq!(pixel(&p, 10, 16), [0, 0, 255]);
     }
 
     #[test]
