@@ -1,9 +1,10 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
-use std::{env, fs};
 
+use rex_block::files::expand;
 use rex_block::ratatui::buffer::Buffer;
 use rex_block::ratatui::layout::Rect;
 use rex_block::ratatui::style::{Color, Style};
@@ -101,13 +102,6 @@ pub struct MapBlock {
     drag: Option<(Mouse, bool)>,
     /// The size of the pane when it was last drawn.
     size: Cell<Rect>,
-}
-
-fn expand(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => path.into(),
-    }
 }
 
 fn map_area(area: Rect) -> Rect {

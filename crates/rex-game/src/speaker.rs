@@ -1,31 +1,10 @@
-use rex_audio::{self as audio, Audio};
+use rex_audio::{self as audio, Audio, Sound};
 use rex_block::serde_json::{Value, json};
-use serde::{Deserialize, Serialize};
 
 /// Games are quiet compared to music, so they are played a little louder.
 const GAIN: f32 = 1.5;
 /// How much the sample rate may be adjusted. Nobody can hear half a percent.
 const ADJUST: f64 = 0.005;
-
-/// The sound settings that a block should save.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sound {
-    /// In percent.
-    pub volume: u8,
-    pub muted: bool,
-    /// The output device, or `None` for the default one.
-    pub output: Option<String>,
-}
-
-impl Default for Sound {
-    fn default() -> Self {
-        Self {
-            volume: 50,
-            muted: false,
-            output: None,
-        }
-    }
-}
 
 /// Plays the sound of a game.
 #[derive(Default)]
@@ -72,8 +51,7 @@ impl Speaker {
     }
 
     pub fn change_volume(&mut self, by: i8) {
-        let volume = self.settings.volume.saturating_add_signed(by);
-        self.settings.volume = volume.min(100);
+        self.settings.change_volume(by);
     }
 
     /// Switches to the next output device and returns its name. Plays a short tone on it,
@@ -180,18 +158,5 @@ mod tests {
         // Fewer samples than there were.
         let fewer = Speaker::default().resample(2.0, &line);
         assert_eq!(fewer.len(), 1000);
-    }
-
-    #[test]
-    fn the_volume_stays_in_range() {
-        let mut speaker = Speaker::default();
-        for _ in 0..9 {
-            speaker.change_volume(10);
-        }
-        assert_eq!(speaker.settings.volume, 100);
-        for _ in 0..12 {
-            speaker.change_volume(-10);
-        }
-        assert_eq!(speaker.settings.volume, 0);
     }
 }

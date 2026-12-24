@@ -10,12 +10,13 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 | [`rex-block`](crates/rex-block/README.md) | Build custom blocks, and test them without a Rex server |
 | [`rex-draw`](crates/rex-draw/README.md) | Draw shapes, charts and maps as pixels |
 | [`rex-widgets`](crates/rex-widgets/README.md) | A searchable list and a table for keyboard and mouse |
-| [`rex-audio`](crates/rex-audio/README.md) | Play sound from a block |
+| [`rex-audio`](crates/rex-audio/README.md) | Play sound and music files from a block |
 | [`rex-game`](crates/rex-game/README.md) | Frame timing, controllers, held keys and sound for games |
 | [`rex-emulator`](crates/rex-emulator/README.md) | Shared code for running console emulators as Rex blocks |
 | [`rex-plot`](crates/rex-plot/README.md) | A chart block that scripts and agents can send data to |
 | [`rex-data`](crates/rex-data/README.md) | A block that shows Parquet, CSV, JSON and DuckDB files as tables and charts |
 | [`rex-map`](crates/rex-map/README.md) | A block that shows GeoJSON files as maps, colored by values |
+| [`rex-music`](crates/rex-music/README.md) | A music player block with a spectrum |
 
 Run the tests with `cargo test --workspace`. On Linux, install the ALSA and udev
 development packages first (`libasound2-dev` and `libudev-dev` on Debian).

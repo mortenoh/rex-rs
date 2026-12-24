@@ -83,6 +83,7 @@ impl Block for Diary {
             Event::Key(key) => format!("{} {}", key.action, key.name()),
             Event::Mouse(m) => format!("{:?} {},{}", m.what, m.column, m.row),
             Event::Shown(shown) => format!("shown {shown}"),
+            Event::Closed(closed) => format!("closed {closed}"),
             other => format!("{other:?}"),
         });
         cx.emit("wrote", json!(self.lines.len()));
@@ -151,7 +152,13 @@ fn a_block_hears_when_its_pane_is_closed_and_opened_again() {
     pane.wait(|p| p.events().len() > before);
     pane.view();
     pane.wait(|_| shown(5));
-    assert!(pane.text().lines().nth(5).unwrap().contains("true"));
+    let text = pane.text();
+    let lines: Vec<_> = text.lines().skip(1).take(7).collect();
+    let closed = ["closed true", "shown false", "closed false", "shown true"];
+    assert_eq!(lines[0], "shown true");
+    assert_eq!(lines[1..5], closed);
+    // Hiding is not closing.
+    assert_eq!(lines[5..], ["shown false", "shown true"]);
 }
 
 #[test]

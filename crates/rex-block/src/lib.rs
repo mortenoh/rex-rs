@@ -8,6 +8,7 @@
 mod block;
 mod error;
 mod event;
+pub mod files;
 mod host;
 mod input;
 mod job;

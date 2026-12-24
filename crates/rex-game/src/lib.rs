@@ -13,5 +13,6 @@ pub use held::Held;
 pub use mouse::Capture;
 pub use pace::Pace;
 pub use pads::{Pad, Pads};
-pub use speaker::{Sound, Speaker};
+pub use rex_audio::Sound;
+pub use speaker::Speaker;
 pub use view::{Screen, View};

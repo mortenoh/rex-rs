@@ -1,0 +1,20 @@
+[package]
+name = "rex-music"
+description = "A music player for the Rex terminal (unofficial)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[dependencies]
+rex-audio = { path = "../rex-audio", features = ["player"] }
+rex-block = { path = "../rex-block" }
+rex-draw = { path = "../rex-draw" }
+rex-widgets = { path = "../rex-widgets" }
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -1,5 +1,23 @@
 //! Streams samples to one of the machine's sound output devices.
 
+#[cfg(feature = "player")]
+mod decode;
+#[cfg(feature = "player")]
+mod player;
+#[cfg(feature = "player")]
+mod resample;
+mod sound;
+pub mod spectrum;
+
+#[cfg(feature = "player")]
+pub use decode::{EXTENSIONS, Tags, Track};
+#[cfg(feature = "player")]
+#[cfg(feature = "player")]
+pub use player::{Now, Player};
+#[cfg(feature = "player")]
+pub use resample::Resampler;
+pub use sound::Sound;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -20,6 +38,12 @@ struct Shared {
     /// Playback starts, or resumes after a gap, once this many samples are queued.
     cushion: usize,
     filling: bool,
+    /// Nothing is played for now, and the queue waits.
+    held: bool,
+    /// The factor for all samples, and what it is moving towards. A sudden change would
+    /// click.
+    volume: f32,
+    wanted: f32,
 }
 
 /// Buffer length in seconds. Delays shorter than this are inaudible.
@@ -28,7 +52,7 @@ const CUSHION: f64 = 0.08;
 pub struct Audio {
     shared: Arc<Mutex<Shared>>,
     /// Playback stops when this is dropped.
-    _stream: Stream,
+    stream: Stream,
     pub device: String,
     pub rate: f64,
 }
@@ -66,6 +90,8 @@ impl Audio {
         let shared = Arc::new(Mutex::new(Shared {
             cushion: (rate * CUSHION) as usize,
             filling: true,
+            volume: 1.0,
+            wanted: 1.0,
             ..Shared::default()
         }));
         let (play, fail) = (shared.clone(), shared.clone());
@@ -80,7 +106,7 @@ impl Audio {
         stream.play().map_err(|e| e.to_string())?;
         Ok(Self {
             shared,
-            _stream: stream,
+            stream,
             device: name(&device),
             rate,
         })
@@ -103,6 +129,44 @@ impl Audio {
         let mut s = lock(&self.shared);
         let room = most.saturating_sub(s.queue.len());
         s.queue.extend(samples.take(room));
+    }
+
+    /// Queues samples without a limit, for music. Use [`set_volume`](Self::set_volume),
+    /// [`hold`](Self::hold) and [`clear`](Self::clear), which act at once.
+    pub fn queue(&self, samples: &[[f32; 2]]) {
+        lock(&self.shared).queue.extend(samples);
+    }
+
+    /// Changes the volume of everything that is played from now on, from 0 to 1.
+    pub fn set_volume(&self, volume: f32) {
+        lock(&self.shared).wanted = volume;
+    }
+
+    /// Pauses or resumes. The queue is kept.
+    pub fn hold(&self, held: bool) {
+        lock(&self.shared).held = held;
+    }
+
+    /// Lets the device rest, for a long pause, or starts it again.
+    pub fn rest(&self, rests: bool) -> Result<(), String> {
+        let result = if rests {
+            self.stream.pause()
+        } else {
+            self.stream.play()
+        };
+        result.map_err(|e| e.to_string())
+    }
+
+    /// Drops all queued samples.
+    pub fn clear(&self) {
+        let mut s = lock(&self.shared);
+        s.queue.clear();
+        s.filling = true;
+    }
+
+    /// Plays what is queued without waiting for more.
+    pub fn flush(&self) {
+        lock(&self.shared).filling = false;
     }
 
     /// Plays a short beep, so the user can tell whether this is the right device.
@@ -147,19 +211,24 @@ impl Audio {
 fn fill(s: &mut Shared, out: &mut [f32], channels: usize) {
     s.filling &= s.queue.len() < s.cushion;
     for frame in out.chunks_mut(channels.max(1)) {
-        let next = if s.filling { None } else { s.queue.pop_front() };
+        let next = if s.filling || s.held {
+            None
+        } else {
+            s.queue.pop_front()
+        };
+        s.volume += (s.wanted - s.volume) * 0.002;
         if let Some(v) = next {
-            s.last = v;
+            s.last = v.map(|v| v * s.volume);
             s.played += 1;
         } else {
             // Fade out when no samples are left, to avoid a click.
             s.last = s.last.map(|v| v * 0.995);
-            if s.played > 0 {
+            if s.played > 0 && !s.held {
                 s.missed += 1;
                 s.gaps += u64::from(!s.filling);
             }
             // One longer pause sounds better than many short ones.
-            s.filling = true;
+            s.filling |= !s.held;
         }
         let [left, right] = s.last;
         s.peak = s.peak.max(left.abs()).max(right.abs());
@@ -178,12 +247,38 @@ fn fill(s: &mut Shared, out: &mut [f32], channels: usize) {
 mod tests {
     use super::*;
 
+    fn quiet() -> Shared {
+        Shared {
+            volume: 1.0,
+            wanted: 1.0,
+            ..Shared::default()
+        }
+    }
+
+    #[test]
+    fn a_pause_keeps_the_queue_and_volume_changes_are_smooth() {
+        let mut s = quiet();
+        s.queue.extend([[1.0; 2]; 5000]);
+        let mut out = vec![0.0; 100];
+        fill(&mut s, &mut out, 1);
+        s.held = true;
+        fill(&mut s, &mut out, 1);
+        assert_eq!((s.queue.len(), s.gaps, s.missed), (4900, 0, 0));
+        s.held = false;
+        s.wanted = 0.0;
+        let mut out = vec![0.0; 4900];
+        fill(&mut s, &mut out, 1);
+        assert_eq!((s.played, s.gaps), (5000, 0));
+        assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01));
+        assert!(out[4899] < 0.001);
+    }
+
     #[test]
     fn fills_the_cushion_before_it_goes_on() {
         let mut s = Shared {
             cushion: 3,
             filling: true,
-            ..Shared::default()
+            ..quiet()
         };
         let mut out = [0.0; 2];
         s.queue.extend([[0.5; 2]; 2]);
@@ -201,7 +296,7 @@ mod tests {
 
     #[test]
     fn plays_on_two_channels_and_fades_at_the_end() {
-        let mut s = Shared::default();
+        let mut s = quiet();
         s.queue.push_back([0.5, 0.25]);
         let mut out = [9.0; 8];
         fill(&mut s, &mut out, 4);

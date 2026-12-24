@@ -468,8 +468,13 @@ impl<W: Write> Server<W> {
             let looks = self.looks.entry(block.clone()).or_default();
             let placed = blocks.contains(&block);
             // A block that was never in a window is being used by a program.
-            looks.gone = !placed && (looks.placed || looks.gone);
+            let gone = !placed && (looks.placed || looks.gone);
+            let changed = std::mem::replace(&mut looks.gone, gone) != gone;
             looks.placed = placed;
+            if changed && self.host.has(&block) {
+                let out = self.host.input(&block, Event::Closed(gone), Instant::now());
+                self.tell(out)?;
+            }
             self.look(&block)?;
         }
         Ok(())

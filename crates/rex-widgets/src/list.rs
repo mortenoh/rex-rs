@@ -85,6 +85,13 @@ impl List {
         self.found.get(self.at).copied()
     }
 
+    /// The index of the name that was last drawn on this row of the pane.
+    pub fn at_row(&self, row: u16) -> Option<usize> {
+        let area = self.area.get();
+        let below = row.checked_sub(area.y).filter(|r| *r < area.height)?;
+        self.found.get(self.top.get() + usize::from(below)).copied()
+    }
+
     /// Selects a name by its index, unless the search hides it.
     pub fn select(&mut self, index: usize) {
         if let Some(at) = self.found.iter().position(|i| *i == index) {

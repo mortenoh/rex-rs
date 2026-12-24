@@ -17,6 +17,11 @@ pub enum Event {
     /// itself; enable that with [`Spec::closing`](crate::Spec::closing). Requires
     /// Rex 1.1.
     Shown(bool),
+    /// The user closed the pane, or undid that. Unlike [`Shown`](Self::Shown), which
+    /// follows, it is not sent when the user only switches to another tab, so use it for
+    /// a block that should go on in the background. Requires
+    /// [`Spec::closing`](crate::Spec::closing).
+    Closed(bool),
     /// An event from another block in the same session, such as a terminal's
     /// `process_changed`. A block does not receive its own events.
     Sibling(Sibling),

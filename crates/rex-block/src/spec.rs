@@ -101,8 +101,8 @@ impl Spec {
         (self.mouse, self.movement)
     }
 
-    /// Sends [`Event::Shown`](crate::Event::Shown) also when the user closes the pane
-    /// or undoes the close. Use it for blocks that play sound. While such a block is
+    /// Tells the block when the user closes the pane or undoes that, with
+    /// [`Event::Closed`](crate::Event::Closed) and [`Event::Shown`](crate::Event::Shown). Use it for blocks that play sound. While such a block is
     /// open, the library runs one extra process, `rex events`.
     pub fn closing(mut self) -> Self {
         self.closing = true;

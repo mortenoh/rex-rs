@@ -8,10 +8,15 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Plays music files. Off by default, because most blocks make their own sound.
+player = ["dep:symphonia"]
+
 [dependencies]
 cpal = "0.18"
 rex-block = { path = "../rex-block" }
 serde.workspace = true
+symphonia = { version = "0.6.1", optional = true, features = ["aac", "aiff", "alac", "caf", "isomp4", "mp3"] }
 
 [lints]
 workspace = true

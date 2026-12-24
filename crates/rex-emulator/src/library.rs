@@ -94,12 +94,7 @@ pub fn load(path: &Path, extensions: &[&str]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub fn home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => path.into(),
-    }
-}
+pub use rex_block::files::expand as home;
 
 /// The location of a game's battery save.
 pub fn save_file(folder: &str, game: &str) -> PathBuf {
