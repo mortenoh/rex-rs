@@ -23,8 +23,62 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 | [`rex-git`](crates/rex-git/README.md) | A Git block in the style of lazygit |
 | [`rex-docker`](crates/rex-docker/README.md) | A Docker block in the style of lazydocker |
 
-Run the tests with `cargo test --workspace`. On Linux, install the ALSA and udev
-development packages first (`libasound2-dev` and `libudev-dev` on Debian).
+## Build and run the blocks
+
+You need Rex 1.1.0-preview.2 or later and Rust 1.100 or later. On Linux, also install the
+ALSA and udev development packages (`libasound2-dev` and `libudev-dev` on Debian).
+
+```sh
+git clone https://github.com/mortenoh/rex-rs.git
+cd rex-rs
+cargo build --release
+```
+
+This puts all the blocks in `target/release`. To build only one, add `-p`, as in
+`cargo build --release -p rex-git`.
+
+Add the blocks you want to `~/.config/rex/init.lua`:
+
+```lua
+local blocks = "/path/to/rex-rs/target/release/"
+for _, name in ipairs({ "plot", "data", "map", "music", "shader", "git", "docker" }) do
+  rex.plugin({ name = "demo." .. name, command = { blocks .. "rex-" .. name } })
+end
+```
+
+Load the configuration, then open a block:
+
+```sh
+rex config check
+rex config reload
+rex block new --split=right demo.rust.git.default "{\"path\":\"$PWD\"}"
+```
+
+The other blocks work the same way, as `demo.rust.NAME.default`. The README of each one
+lists its options and keys.
+
+After an update, build again, close the open panes of the block and restart its plugin:
+
+```sh
+rex api call server.plugin_restart '{"name":"demo.git"}'
+```
+
+If a block does not open, `rex block types` shows whether Rex knows it.
+
+## Write your own block
+
+Start with [`rex-block`](crates/rex-block/README.md), which has a complete example.
+
+## Development
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Several emulators and games in other repositories use these crates through a relative path,
+so clone those next to this folder.
 
 ## License
 
