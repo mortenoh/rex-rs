@@ -1,0 +1,21 @@
+[package]
+name = "rex-pointer"
+description = "Hides and moves the pointer of macOS from a program in the background"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
+# The only crate here with unsafe code, because it calls macOS directly. It therefore does
+# not use the lints of the workspace.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

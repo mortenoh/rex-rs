@@ -13,6 +13,7 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 | [`rex-audio`](crates/rex-audio/README.md) | Play sound and music files from a block |
 | [`rex-gpu`](crates/rex-gpu/README.md) | Run shaders on the GPU and get the pixels |
 | [`rex-game`](crates/rex-game/README.md) | Frame timing, controllers, held keys and sound for games |
+| [`rex-pointer`](crates/rex-pointer/README.md) | Hides and moves the pointer of macOS for `rex-game` |
 | [`rex-emulator`](crates/rex-emulator/README.md) | Shared code for running console emulators as Rex blocks |
 | [`rex-plot`](crates/rex-plot/README.md) | A chart block that scripts and agents can send data to |
 | [`rex-data`](crates/rex-data/README.md) | A block that shows Parquet, CSV, JSON and DuckDB files as tables and charts |

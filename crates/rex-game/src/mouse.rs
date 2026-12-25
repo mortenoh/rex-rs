@@ -1,12 +1,14 @@
 //! Captures the mouse, for games in which it turns the view.
 //!
 //! A terminal only reports which cell the pointer is over. This asks the system instead:
-//! it reads how far the pointer has moved, and moves it to the other side of the pane when
-//! it is about to leave. That works only if the block runs on the machine that the user
-//! sits at, and so far only on macOS.
+//! it hides the pointer, reads how far it has moved, and moves it back to the middle of the
+//! pane when it is about to leave. That works only if the block runs on the machine that the
+//! user sits at, and so far only on macOS.
 //!
-//! macOS ignores the mouse for a quarter of a second after a program has moved the
-//! pointer, so that has to happen as rarely as possible.
+//! If `rex-pointer` does not work on this version of macOS, the pointer stays visible, and
+//! macOS ignores the mouse for a quarter of a second whenever a program has moved it. The
+//! pointer then goes almost to the other side instead, so that it happens as rarely as
+//! possible.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -24,10 +26,16 @@ const PATIENCE: Duration = Duration::from_millis(4);
 /// Movements reach the block within this time after the pointer has moved.
 const APART: Duration = Duration::from_secs(1);
 
-/// How long the system ignores the mouse after the pointer was moved.
+/// How long the system ignores the mouse after the pointer was moved, unless `rex-pointer`
+/// works.
 const PAUSE: Duration = Duration::from_millis(250);
 /// The pointer turns back this far from the edge of the pane, in points of the screen.
 const MARGIN: f64 = 16.0;
+/// Without a pause it turns back earlier, at this share of the pane. A quick movement then
+/// stays in the pane.
+const EARLY: f64 = 0.2;
+/// Without a pause, a pointer that has rested this long also returns to the middle.
+const REST: Duration = Duration::from_millis(100);
 /// A movement that has lasted this long is assumed to go on during the pause.
 const STEADY: Duration = Duration::from_millis(100);
 
@@ -60,6 +68,15 @@ trait Pointer: Send + Sync {
     fn scale(&self, at: Point) -> f64;
     /// Moves the pointer. Returns false if the system does not allow it.
     fn put(&self, to: Point) -> bool;
+    /// How long the system ignores the mouse after [`Pointer::put`].
+    fn pause(&self) -> Duration {
+        PAUSE
+    }
+    /// Hides the pointer. Returns false if the system does not allow it.
+    fn hide(&self) -> bool {
+        false
+    }
+    fn show(&self) {}
     /// The windows on the screen, the front one first.
     fn windows(&self) -> Vec<u32>;
 }
@@ -146,8 +163,12 @@ impl Capture {
             let (look, looks) = channel();
             let (tell, moves) = channel();
             let pointer = pointer.clone();
-            let track = Track::new(at, around.scaled(1.0 / pointer.scale(at)), Instant::now());
-            thread::spawn(move || hold(&*pointer, track, &looks, &tell));
+            let around = around.scaled(1.0 / pointer.scale(at));
+            let track = Track::new(at, around, pointer.pause(), Instant::now());
+            thread::spawn(move || {
+                let _hidden = Hidden::new(&*pointer, at);
+                hold(&*pointer, track, &looks, &tell);
+            });
             self.held = Some(Held {
                 look,
                 moves,
@@ -183,6 +204,29 @@ impl Capture {
     }
 }
 
+/// Keeps the pointer hidden. When dropped, it appears again where it was before.
+struct Hidden<'a> {
+    pointer: &'a dyn Pointer,
+    at: Point,
+    done: bool,
+}
+
+impl<'a> Hidden<'a> {
+    fn new(pointer: &'a dyn Pointer, at: Point) -> Self {
+        let done = pointer.hide();
+        Self { pointer, at, done }
+    }
+}
+
+impl Drop for Hidden<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            self.pointer.put(self.at);
+            self.pointer.show();
+        }
+    }
+}
+
 /// Reads the pointer whenever asked to, and keeps it in the pane.
 fn hold(
     pointer: &dyn Pointer,
@@ -212,8 +256,12 @@ fn hold(
 struct Track {
     /// The first and last place that the pointer may have, for both directions.
     area: [[f64; 2]; 2],
+    /// How long the system ignores the mouse after a jump.
+    pause: Duration,
     last: Point,
     at: Instant,
+    /// When the mouse last moved.
+    moved: Instant,
     jump: Option<Jump>,
     /// The latest movements and when they ended.
     recent: VecDeque<(Instant, Point)>,
@@ -232,20 +280,27 @@ fn between(a: Point, b: Point) -> f64 {
 }
 
 impl Track {
-    fn new(at: Point, around: Around, now: Instant) -> Self {
+    fn new(at: Point, around: Around, pause: Duration, now: Instant) -> Self {
         let area = [
             [at[0] - around.left, at[0] + around.right],
             [at[1] - around.up, at[1] + around.down],
         ]
         .map(|[first, last]| {
-            // In the middle of a pane that is too small for a margin.
-            let margin = MARGIN.min((last - first).max(0.0) / 4.0);
+            let size = (last - first).max(0.0);
+            let margin = if pause.is_zero() {
+                size * EARLY
+            } else {
+                // In the middle of a pane that is too small for a margin.
+                MARGIN.min(size / 4.0)
+            };
             [first + margin, last - margin]
         });
         Self {
             area,
+            pause,
             last: at,
             at: now,
+            moved: now,
             jump: None,
             recent: VecDeque::new(),
         }
@@ -270,10 +325,10 @@ impl Track {
         self.last = place;
         if let Some(jump) = &self.jump {
             let since = jump.since.age(now);
-            if moved == [0.0; 2] && since < PAUSE {
+            if moved == [0.0; 2] && since < self.pause {
                 // The mouse has probably moved on, but nobody can tell. Slow down in case it
                 // has not.
-                let left = 1.0 - since.as_secs_f64() / PAUSE.as_secs_f64();
+                let left = 1.0 - since.as_secs_f64() / self.pause.as_secs_f64();
                 return (jump.speed.map(|speed| speed * passed * left), None);
             }
             self.jump = None;
@@ -294,6 +349,18 @@ impl Track {
                 *to = (first + far).round();
             } else if *to > last {
                 *to = (last - far).round();
+            }
+        }
+        if self.pause.is_zero() {
+            // The middle leaves the most room in every direction.
+            let middle = self
+                .area
+                .map(|[first, last]| f64::midpoint(first, last).trunc());
+            if moved != [0.0; 2] {
+                self.moved = now;
+            }
+            if to != place || (self.moved.age(now) > REST && between(place, middle) > MARGIN) {
+                to = middle;
             }
         }
         if to == place {
@@ -422,6 +489,8 @@ fn system() -> Option<Arc<dyn Pointer>> {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::time::Duration;
+
     use core_graphics::display::CGDisplay;
     use core_graphics::event::CGEvent;
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -431,7 +500,7 @@ mod mac {
         kCGWindowListOptionOnScreenOnly,
     };
 
-    use super::{Point, Pointer};
+    use super::{PAUSE, Point, Pointer};
 
     pub struct Mac;
 
@@ -450,7 +519,26 @@ mod mac {
                 .map_or(1.0, |m| m.pixel_width() as f64 / m.width() as f64)
         }
 
+        fn pause(&self) -> Duration {
+            if rex_pointer::is_allowed() {
+                Duration::ZERO
+            } else {
+                PAUSE
+            }
+        }
+
+        fn hide(&self) -> bool {
+            rex_pointer::hide()
+        }
+
+        fn show(&self) {
+            rex_pointer::show();
+        }
+
         fn put(&self, [x, y]: Point) -> bool {
+            if rex_pointer::place(x, y) {
+                return true;
+            }
             // The second call ends the pause for the program in front, but usually not for a
             // block, which runs in the background.
             CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y)).is_ok()
@@ -480,15 +568,19 @@ mod tests {
     /// while after each jump. Returns how far the view turned, how far the mouse really
     /// moved, and the number of jumps.
     fn play(frames: impl Iterator<Item = Point>) -> (Point, Point, usize) {
+        play_with(PAUSE, frames)
+    }
+
+    fn play_with(pause: Duration, frames: impl Iterator<Item = Point>) -> (Point, Point, usize) {
         let mut now = Instant::now();
         let mut at = [500.4, 500.7];
-        let mut track = Track::new(at, PANE, now);
+        let mut track = Track::new(at, PANE, pause, now);
         let (mut turned, mut real, mut jumps) = ([0.0; 2], [0.0; 2], 0);
         let mut put: Option<Instant> = None;
         for by in frames {
             now += Duration::from_millis(16);
             real = [real[0] + by[0], real[1] + by[1]];
-            if put.is_none_or(|put| put.age(now) >= PAUSE) {
+            if put.is_none_or(|put| put.age(now) >= pause) {
                 at = [at[0] + by[0], at[1] + by[1]];
             }
             let (moved, jump) = track.follow(at, now);
@@ -543,6 +635,82 @@ mod tests {
         let (turned, real, jumps) = play(flick.chain(std::iter::repeat_n([0.0; 2], 60)));
         assert_eq!(jumps, 1);
         assert!(near(turned, real), "{turned:?}");
+    }
+
+    #[test]
+    fn without_a_pause_no_movement_is_lost() {
+        // Across the whole pane in a tenth of a second, again and again.
+        let push = std::iter::repeat_n([60.0, 7.0], 300);
+        let rest = std::iter::repeat_n([0.0; 2], 60);
+        let back = std::iter::repeat_n([-35.0, 0.0], 100);
+        let frames = push.chain(rest.clone()).chain(back).chain(rest);
+        let (turned, real, jumps) = play_with(Duration::ZERO, frames);
+        assert!(jumps > 50);
+        assert!(near(turned, real), "{turned:?} {real:?}");
+    }
+
+    #[test]
+    fn without_a_pause_a_resting_pointer_returns_to_the_middle_once() {
+        let nudge = std::iter::once([90.0, 0.0]);
+        let rest = std::iter::repeat_n([0.0; 2], 300);
+        let (turned, real, jumps) = play_with(Duration::ZERO, nudge.chain(rest));
+        assert_eq!(jumps, 1);
+        assert!(near(turned, real), "{turned:?} {real:?}");
+    }
+
+    /// Counts how often it is hidden, and remembers where it was put.
+    #[derive(Default)]
+    struct Shy(Mutex<(i32, Option<Point>)>);
+
+    impl Pointer for Shy {
+        fn place(&self) -> Option<Point> {
+            Some([7.0, 9.0])
+        }
+        fn scale(&self, _: Point) -> f64 {
+            1.0
+        }
+        fn put(&self, to: Point) -> bool {
+            self.0.lock().unwrap().1 = Some(to);
+            true
+        }
+        fn hide(&self) -> bool {
+            self.0.lock().unwrap().0 += 1;
+            true
+        }
+        fn show(&self) {
+            self.0.lock().unwrap().0 -= 1;
+        }
+        fn windows(&self) -> Vec<u32> {
+            vec![1]
+        }
+    }
+
+    #[test]
+    fn hides_the_pointer_only_while_captured() {
+        let shy = Arc::new(Shy::default());
+        let wait = |hidden: i32| {
+            let start = Instant::now();
+            while shy.0.lock().unwrap().0 != hidden {
+                assert!(start.elapsed() < Duration::from_secs(5), "never {hidden}");
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut mouse = Capture::new(Some(shy.clone()));
+        mouse.here = true;
+        mouse.take(PANE);
+        wait(1);
+        mouse.moved();
+        mouse.release();
+        wait(0);
+        assert_eq!(
+            shy.0.lock().unwrap().1,
+            Some([7.0, 9.0]),
+            "back where it was"
+        );
+        mouse.take(PANE);
+        wait(1);
+        drop(mouse);
+        wait(0);
     }
 
     #[test]

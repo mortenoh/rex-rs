@@ -17,6 +17,7 @@ serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
+rex-pointer = { path = "../rex-pointer" }
 
 [lints]
 workspace = true

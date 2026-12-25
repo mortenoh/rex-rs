@@ -1627,6 +1627,7 @@ dependencies = [
  "gilrs",
  "rex-audio",
  "rex-block",
+ "rex-pointer",
  "serde",
 ]
 
@@ -1676,6 +1677,13 @@ dependencies = [
  "rex-block",
  "rex-draw",
  "serde",
+]
+
+[[package]]
+name = "rex-pointer"
+version = "0.1.0"
+dependencies = [
+ "core-foundation",
 ]
 
 [[package]]
