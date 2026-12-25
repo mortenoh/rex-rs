@@ -15,6 +15,7 @@ use rex_block::{Block, Cx, Error, Event, Key, Method, Picture, Plugin, Room, Spe
 use rex_game::pads::{self as buttons, names_of};
 use rex_game::view::{self, View};
 use rex_game::{Controllers, Held, Pace, Sound, Speaker};
+use rex_state as states;
 use rex_widgets::{Action, List};
 use serde::{Deserialize, Serialize};
 
@@ -103,8 +104,19 @@ fn ten() -> u32 {
     10
 }
 
+/// What the last save or load has replaced.
+enum Undo {
+    /// The file as it was, if there was one.
+    Save(Option<Vec<u8>>),
+    /// The game as it was.
+    Load(Vec<u8>),
+}
+
 struct Running<C> {
     console: C,
+    /// The game's own file, which tells the states of different games apart.
+    rom: Vec<u8>,
+    undo: Option<Undo>,
     name: String,
     save: PathBuf,
     saved: Vec<u8>,
@@ -152,6 +164,65 @@ impl<C: Console> Running<C> {
         }
         Ok(())
     }
+
+    fn state_file(&self) -> PathBuf {
+        library::state_file(C::INFO.folder, &self.name)
+    }
+
+    /// The game as it is now.
+    fn now(&mut self) -> Result<Vec<u8>, String> {
+        let state = self.console.state();
+        let state = state.ok_or("this emulator cannot save states")?;
+        Ok(states::save(state, &self.rom))
+    }
+
+    fn go_to(&mut self, saved: &[u8]) -> Result<(), String> {
+        let state = self.console.state();
+        let state = state.ok_or("this emulator cannot save states")?;
+        states::load(state, &self.rom, saved).map_err(|e| e.to_string())
+    }
+
+    fn save_state(&mut self) -> Result<(), String> {
+        let now = self.now()?;
+        let file = self.state_file();
+        let before = match fs::read(&file) {
+            Ok(before) => Some(before),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            // Undo could not bring this one back.
+            Err(e) => return Err(format!("cannot save the state: {e}")),
+        };
+        library::save(&file, &now).map_err(|e| format!("cannot save the state: {e}"))?;
+        self.undo = Some(Undo::Save(before));
+        Ok(())
+    }
+
+    fn load_state(&mut self) -> Result<(), String> {
+        let saved = fs::read(self.state_file()).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => "no saved state yet, k saves one".into(),
+            _ => format!("cannot load the state: {e}"),
+        })?;
+        let now = self.now()?;
+        self.go_to(&saved)?;
+        self.undo = Some(Undo::Load(now));
+        Ok(())
+    }
+
+    /// Returns what was undone.
+    fn undo(&mut self) -> Result<&'static str, String> {
+        match self.undo.take() {
+            None => Err("nothing to undo".into()),
+            Some(Undo::Load(before)) => self.go_to(&before).map(|()| "load"),
+            Some(Undo::Save(before)) => {
+                let file = self.state_file();
+                match before {
+                    Some(before) => library::save(&file, &before),
+                    None => fs::remove_file(&file),
+                }
+                .map_err(|e| format!("cannot undo: {e}"))?;
+                Ok("save")
+            }
+        }
+    }
 }
 
 impl<C: Console> Emulator<C> {
@@ -170,7 +241,8 @@ impl<C: Console> Emulator<C> {
 
     fn start(&mut self, path: &Path, cx: &mut Cx<'_>) -> Result<(), String> {
         self.leave();
-        let mut console = C::load(&library::load(path, C::INFO.extensions)?)?;
+        let rom = library::load(path, C::INFO.extensions)?;
+        let mut console = C::load(&rom)?;
         let stem = path.file_stem().unwrap_or_default();
         let name = stem.to_string_lossy().into_owned();
         let save = library::save_file(C::INFO.folder, &name);
@@ -184,6 +256,8 @@ impl<C: Console> Emulator<C> {
         self.running = Some(Running {
             saved: console.battery().unwrap_or_default().to_vec(),
             console,
+            rom,
+            undo: None,
             name,
             save,
             save_at: now + SAVE_EVERY,
@@ -377,6 +451,18 @@ impl<C: Console> Emulator<C> {
             "o" => self.next_output(),
             "+" => self.speaker.change_volume(10),
             "-" => self.speaker.change_volume(-10),
+            "k" | "l" | "u" => {
+                let Some(r) = &mut self.running else { return };
+                let done = match name.as_str() {
+                    "k" => r.save_state().map(|()| "state saved   l: load   u: undo"),
+                    "l" => r.load_state().map(|()| "state loaded   u: undo"),
+                    _ => r.undo().map(|what| match what {
+                        "load" => "back to before the load",
+                        _ => "back to the state saved before",
+                    }),
+                };
+                self.message = Some(done.map_or_else(|e| e, Into::into));
+            }
             "r" => {
                 if let Some(game) = self.state.game.clone()
                     && let Err(e) = self.start(&game, cx)
@@ -551,6 +637,12 @@ impl<C: Console> Block for Emulator<C> {
             )
             .method(Method::new("pause", "Pause or resume the game.").args(json!({"paused": {"type": "boolean"}})))
             .method(Method::new("restart", "Reset the game and run these steps from the first frame. The same steps always produce the same result.").args(json!({"steps": {"type": ["array", "null"]}})))
+            .method(Method::new("save", "Save the state of the game. There is one saved state per game."))
+            .method(Method::new("load", "Load the saved state of the game."))
+            .method(
+                Method::new("undo", "Undo the last save or load of a state.")
+                    .returns(json!({"undone": {"type": "string", "enum": ["save", "load"]}})),
+            )
             .method(
                 Method::new("shot", "Save a screenshot as a PPM file.")
                     .args(json!({"path": string}))
@@ -658,6 +750,20 @@ impl<C: Console> Block for Emulator<C> {
                 self.pressed = steps.into();
                 Ok(json!({}))
             }
+            "save" => {
+                self.playing()?.save_state().map_err(Error::bad_request)?;
+                Ok(json!({}))
+            }
+            "load" => {
+                self.playing()?.load_state().map_err(Error::bad_request)?;
+                cx.redraw();
+                Ok(json!({}))
+            }
+            "undo" => {
+                let undone = self.playing()?.undo().map_err(Error::bad_request)?;
+                cx.redraw();
+                Ok(json!({"undone": undone}))
+            }
             "shot" => {
                 let Shot { path } = serde_json::from_value(args).map_err(Error::bad_request)?;
                 let screen = self.playing()?.console.screen();
@@ -760,9 +866,9 @@ impl<C: Console> Block for Emulator<C> {
         };
         let text = match &self.message {
             Some(m) => format!(" {m}"),
-            None if r.paused => " paused   space: resume   esc: games".into(),
+            None if r.paused => " paused   space: resume   k: save   l: load   esc: games".into(),
             None => format!(
-                " {}  space pause  v view  o output  m -/+ {volume}  esc games",
+                " {}  k save  l load  space pause  v view  o output  m -/+ {volume}  esc games",
                 C::INFO.help
             ),
         };

@@ -98,11 +98,20 @@ pub use rex_block::files::expand as home;
 
 /// The location of a game's battery save.
 pub fn save_file(folder: &str, game: &str) -> PathBuf {
+    file(folder, game, "saves", "sav")
+}
+
+/// The location of a game's saved state.
+pub fn state_file(folder: &str, game: &str) -> PathBuf {
+    file(folder, game, "states", "state")
+}
+
+fn file(folder: &str, game: &str, kind: &str, extension: &str) -> PathBuf {
     let dir = env::var_os("REX_EMULATOR_SAVES").map_or_else(
-        || home(&format!("~/.local/share/{folder}/saves")),
+        || home(&format!("~/.local/share/{folder}/{kind}")),
         |d| PathBuf::from(d).join(folder),
     );
-    dir.join(format!("{}.sav", game.replace('/', "-")))
+    dir.join(format!("{}.{extension}", game.replace('/', "-")))
 }
 
 /// Leaves the old file intact if writing fails.

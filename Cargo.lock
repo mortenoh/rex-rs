@@ -1614,6 +1614,7 @@ version = "0.1.0"
 dependencies = [
  "rex-block",
  "rex-game",
+ "rex-state",
  "rex-widgets",
  "serde",
  "zip",
@@ -1696,6 +1697,10 @@ dependencies = [
  "rex-widgets",
  "serde",
 ]
+
+[[package]]
+name = "rex-state"
+version = "0.1.0"
 
 [[package]]
 name = "rex-widgets"

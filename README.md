@@ -15,6 +15,7 @@ This is an unofficial project. It is not made or supported by the makers of Rex.
 | [`rex-game`](crates/rex-game/README.md) | Frame timing, controllers, held keys and sound for games |
 | [`rex-pointer`](crates/rex-pointer/README.md) | Hides and moves the pointer of macOS for `rex-game` |
 | [`rex-emulator`](crates/rex-emulator/README.md) | Shared code for running console emulators as Rex blocks |
+| [`rex-state`](crates/rex-state/README.md) | Saves and restores the whole state of an emulated console |
 | [`rex-plot`](crates/rex-plot/README.md) | A chart block that scripts and agents can send data to |
 | [`rex-data`](crates/rex-data/README.md) | A block that shows Parquet, CSV, JSON and DuckDB files as tables and charts |
 | [`rex-map`](crates/rex-map/README.md) | A block that shows GeoJSON files as maps, colored by values |

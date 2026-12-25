@@ -18,7 +18,16 @@ struct Toy {
     pads: [u8; 2],
     /// Makes every frame different.
     count: u8,
+    /// How often A was held.
+    score: u8,
+    all: [u8; 3],
 }
+crate::state::state!(Toy {
+    pads,
+    count,
+    score,
+    all
+});
 
 const fn button(name: &'static str, bit: u32, keys: &'static [&'static str]) -> Button {
     Button { name, bit, keys }
@@ -52,6 +61,8 @@ impl Console for Toy {
             _ => Ok(Self {
                 pads: [0; 2],
                 count: 0,
+                score: 0,
+                all: [0; 3],
             }),
         }
     }
@@ -59,6 +70,8 @@ impl Console for Toy {
     fn frame(&mut self, pads: [u32; 2], sound: &mut Vec<[f32; 2]>) {
         self.pads = pads.map(|p| p as u8);
         self.count = self.count.wrapping_add(1);
+        self.score = self.score.wrapping_add(self.pads[0] & A);
+        self.all = [self.pads[0], self.pads[1], self.score];
         sound.extend([[0.0; 2]; 800]);
     }
     fn screen(&self) -> Screen {
@@ -67,7 +80,10 @@ impl Console for Toy {
         screen
     }
     fn memory(&self) -> &[u8] {
-        &self.pads
+        &self.all
+    }
+    fn state(&mut self) -> Option<&mut dyn crate::state::State> {
+        Some(self)
     }
 }
 
@@ -89,6 +105,7 @@ impl Test {
             fs::write(dir.join(format!("{name}.toy")), name).unwrap();
         }
         fs::write(dir.join("Rotten.toy"), "bad").unwrap();
+        forget_states();
         Self {
             rex: Rex::start(crate::plugin::<Toy>()),
             dir,
@@ -104,9 +121,22 @@ impl Test {
     }
 }
 
+/// Removes only what these tests have saved.
+fn forget_states() {
+    for name in ["Ant", "Bee"] {
+        let file = crate::library::state_file("rex-toy-test", name);
+        let _ = fs::remove_file(&file);
+        for dir in file.ancestors().skip(1).take(2) {
+            // Fails if anything else is in there.
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
 impl Drop for Test {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+        forget_states();
     }
 }
 
@@ -265,4 +295,79 @@ fn a_game_keeps_its_pace_when_the_app_is_slow() {
     pane.stall(false);
     let drawn = pane.drawings();
     pane.wait(|p| p.drawings() > drawn + 5);
+}
+
+fn score(pane: &Pane) -> u64 {
+    let memory = pane.call("memory", json!({"from": 2, "count": 1})).unwrap();
+    memory["bytes"][0].as_u64().unwrap()
+}
+
+/// Holds A for this many frames.
+fn earn(pane: &Pane, points: u64) {
+    let wanted = score(pane) + points;
+    pane.call("press", json!({"buttons": ["a"], "frames": points}))
+        .unwrap();
+    pane.wait(|p| score(p) == wanted);
+}
+
+#[test]
+fn a_state_is_saved_and_loaded_and_both_can_be_undone() {
+    let test = Test::new();
+    let pane = test.open();
+    pane.call("play", json!({"name": "ant"})).unwrap();
+    plays(&pane, "Ant");
+    pane.key("l");
+    pane.wait_for("no saved state yet");
+    pane.key("u");
+    pane.wait_for("nothing to undo");
+    earn(&pane, 5);
+    pane.key("k");
+    pane.wait_for("state saved");
+    earn(&pane, 4);
+    pane.key("l");
+    pane.wait_for("state loaded");
+    pane.wait(|p| score(p) == 5);
+    pane.key("u");
+    pane.wait_for("back to before the load");
+    pane.wait(|p| score(p) == 9);
+
+    // A save by mistake.
+    pane.call("save", json!({})).unwrap();
+    let undone = pane.call("undo", json!({})).unwrap();
+    assert_eq!(undone["undone"], "save");
+    assert!(pane.call("undo", json!({})).is_err());
+
+    // It is still there after the game was left, also while it is paused.
+    pane.key("escape");
+    pane.wait_for("of 5 games");
+    pane.call("play", json!({"name": "ant"})).unwrap();
+    plays(&pane, "Ant");
+    pane.key("space");
+    pane.wait_for("paused");
+    pane.key("l");
+    pane.wait(|p| score(p) == 5);
+
+    // Undoing the first save removes it, and other games have their own.
+    pane.call("play", json!({"name": "bee"})).unwrap();
+    plays(&pane, "Bee");
+    assert!(pane.call("load", json!({})).is_err());
+    pane.call("save", json!({})).unwrap();
+    pane.call("undo", json!({})).unwrap();
+    assert!(pane.call("load", json!({})).is_err());
+}
+
+#[test]
+fn a_state_of_another_game_with_the_same_name_is_refused() {
+    let test = Test::new();
+    let pane = test.open();
+    pane.call("play", json!({"name": "ant"})).unwrap();
+    plays(&pane, "Ant");
+    pane.call("save", json!({})).unwrap();
+    fs::write(test.dir.join("Ant.toy"), "a new version").unwrap();
+    pane.call("play", json!({"name": "ant"})).unwrap();
+    plays(&pane, "Ant");
+    earn(&pane, 3);
+    pane.key("l");
+    pane.wait_for("another version of this game");
+    assert_eq!(score(&pane), 3);
 }

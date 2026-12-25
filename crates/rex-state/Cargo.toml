@@ -1,0 +1,13 @@
+[package]
+name = "rex-state"
+description = "Saves and restores the whole state of an emulated console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[lints]
+workspace = true

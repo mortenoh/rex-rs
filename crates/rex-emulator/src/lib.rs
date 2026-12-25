@@ -25,11 +25,13 @@ pub mod film;
 pub mod learn;
 pub mod library;
 mod pads;
+pub mod states;
 pub mod steps;
 
 pub use console::{Button, Console, Info};
 pub use emulator::{plugin, serve};
 pub use rex_game::Screen;
+pub use rex_state as state;
 
 #[cfg(test)]
 mod tests;

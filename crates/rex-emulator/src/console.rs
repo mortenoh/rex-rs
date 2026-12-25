@@ -1,5 +1,6 @@
 use rex_block::serde_json::{Value, json};
 use rex_game::Screen;
+use rex_state::State;
 
 /// Properties shared by all games of a console.
 pub struct Info {
@@ -26,7 +27,7 @@ pub struct Button {
     pub name: &'static str,
     pub bit: u32,
     /// Key names as used by Rex, such as `arrow_up` and `key_x`. Escape, Space, R, V, M,
-    /// O, - and + are reserved for the emulator block.
+    /// O, K, L, U, - and + are reserved for the emulator block.
     pub keys: &'static [&'static str],
 }
 
@@ -54,6 +55,12 @@ pub trait Console: Sized + 'static {
 
     /// Restores data returned by `battery`. The length is always the same.
     fn restore(&mut self, _memory: &[u8]) {}
+
+    /// Everything that changes while a game runs, if the emulator can save it. Saving also
+    /// goes through this, because [`State`] uses the same function for both directions.
+    fn state(&mut self) -> Option<&mut dyn State> {
+        None
+    }
 
     /// The console's work RAM, for scripts that track a game's state.
     fn memory(&self) -> &[u8] {

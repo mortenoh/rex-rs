@@ -51,6 +51,11 @@ pub struct Steps {
     first: usize,
     level: f32,
 }
+rex_state::state!(Steps {
+    changes,
+    first,
+    level
+});
 
 impl Steps {
     /// Adds a jump at a point of time between the last sample and the next one, from 0

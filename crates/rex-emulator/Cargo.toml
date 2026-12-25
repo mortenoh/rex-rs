@@ -12,6 +12,7 @@ publish = false
 rex-block = { path = "../rex-block" }
 rex-game = { path = "../rex-game" }
 rex-widgets = { path = "../rex-widgets" }
+rex-state = { path = "../rex-state" }
 serde.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
