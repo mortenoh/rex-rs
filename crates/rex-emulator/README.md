@@ -12,6 +12,7 @@ the picture and stereo sound. `rex_emulator::serve` provides everything else:
 - keyboard, mouse and game controller input
 - pause, reset and volume
 - saved states: one per game, stored next to the battery saves, with undo
+- rewind: hold B to go back up to five minutes
 - battery saves, stored in `~/.local/share/NAME/saves` or in a folder under
   `REX_EMULATOR_SAVES`
 - methods such as `play`, `press` and `status` for scripts and tests

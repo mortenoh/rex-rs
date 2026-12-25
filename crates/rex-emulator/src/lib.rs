@@ -25,6 +25,7 @@ pub mod film;
 pub mod learn;
 pub mod library;
 mod pads;
+mod rewind;
 pub mod states;
 pub mod steps;
 

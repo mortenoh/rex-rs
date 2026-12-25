@@ -30,6 +30,8 @@ pub struct Io<'a> {
     /// Changes with the names, types and order of everything in the state.
     layout: u64,
     failed: bool,
+    /// Leaves out what a console draws again in every frame.
+    brief: bool,
 }
 
 const fn mix(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -51,6 +53,7 @@ impl<'a> Io<'a> {
             way,
             layout: hash(b"1"),
             failed: false,
+            brief: false,
         }
     }
 
@@ -63,6 +66,11 @@ impl<'a> Io<'a> {
     /// Makes loading fail, because the state does not fit.
     pub fn fail(&mut self) {
         self.failed = true;
+    }
+
+    /// Whether the pictures are left out.
+    pub fn is_brief(&self) -> bool {
+        self.brief
     }
 
     /// Whether this restores a state.
@@ -169,6 +177,27 @@ pub fn load<S: State + ?Sized>(state: &mut S, game: &[u8], saved: &[u8]) -> Resu
     let back = read(state, &before[HEAD..], layout);
     debug_assert!(back, "a state that was just saved can be restored");
     Err(Error::OtherVersion)
+}
+
+/// Writes the state to `out`, without any checks and without the pictures. This is much faster
+/// than [`save`], for states that never leave the program.
+pub fn note<S: State + ?Sized>(state: &mut S, out: &mut Vec<u8>) {
+    out.clear();
+    let mut io = Io::new(Way::Out(std::mem::take(out)));
+    io.brief = true;
+    state.state(&mut io);
+    if let Way::Out(all) = io.way {
+        *out = all;
+    }
+}
+
+/// Goes back to what [`note`] has written for the same console. The picture appears with the
+/// next frame. Returns false if the state does not fit, and the console is then unusable.
+pub fn recall<S: State + ?Sized>(state: &mut S, noted: &[u8]) -> bool {
+    let mut io = Io::new(Way::In(noted));
+    io.brief = true;
+    state.state(&mut io);
+    !io.failed && matches!(io.way, Way::In([]))
 }
 
 fn read<S: State + ?Sized>(state: &mut S, body: &[u8], layout: u64) -> bool {
@@ -296,6 +325,8 @@ impl<A: State, B: State, C: State> State for (A, B, C) {
 /// or after `skip`:
 ///
 /// - `state!(Cpu { a, pc } skip { speed })` for a struct
+/// - `state!(Ppu { line } picture { screen } skip { quick })` for a struct with fields that
+///   are drawn again in every frame. [`note`] leaves them out.
 /// - `state!(enum Step { Idle {}, Copy { 0: left }, Draw { x: x } })` for an enum. Fields of
 ///   tuple variants are named by their numbers.
 /// - `state!(fixed enum Chip { None {}, Mmc3 { 0: chip } })` for an enum whose variant the
@@ -344,14 +375,20 @@ macro_rules! state {
             }
         }
     };
-    ($type:ty { $($field:ident),* $(,)? } $(skip { $($skip:ident),* $(,)? })?) => {
+    ($type:ty { $($field:ident),* $(,)? } $(picture { $($drawn:ident),* $(,)? })? $(skip { $($skip:ident),* $(,)? })?) => {
         impl $crate::State for $type {
             fn state(&mut self, io: &mut $crate::Io<'_>) {
-                let Self { $($field,)* $($($skip: _,)*)? } = self;
+                let Self { $($field,)* $($($drawn,)*)? $($($skip: _,)*)? } = self;
                 $(
                     io.note(stringify!($field));
                     $crate::State::state($field, io);
                 )*
+                $($(
+                    if !io.is_brief() {
+                        io.note(stringify!($drawn));
+                        $crate::State::state($drawn, io);
+                    }
+                )*)?
             }
         }
     };
@@ -456,6 +493,26 @@ mod tests {
         let before = to.clone();
         assert_eq!(load(&mut to, b"game", &saved), Err(Error::OtherVersion));
         assert_eq!(to, before);
+    }
+
+    #[test]
+    fn a_note_leaves_out_the_picture() {
+        #[derive(Default)]
+        struct Ppu {
+            line: u16,
+            screen: Vec<u16>,
+        }
+        state!(Ppu { line } picture { screen });
+        let screen = vec![5; 100];
+        let mut ppu = Ppu { line: 7, screen };
+        let mut noted = vec![1; 9];
+        note(&mut ppu, &mut noted);
+        assert_eq!(noted.len(), 2);
+        assert!(save(&mut ppu, b"").len() > 200);
+        (ppu.line, ppu.screen[0]) = (0, 6);
+        assert!(recall(&mut ppu, &noted));
+        assert_eq!((ppu.line, ppu.screen[0]), (7, 6));
+        assert!(!recall(&mut ppu, &noted[..1]));
     }
 
     #[test]

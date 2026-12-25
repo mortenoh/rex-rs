@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::{self, Game};
 use crate::pads;
+use crate::rewind::{self, Rewind};
 use crate::{Console, Screen};
 
 /// The number of recent keys reported by the `status` method.
@@ -29,6 +30,8 @@ const KEYS: usize = 16;
 const MOST: u32 = 3600;
 /// The number of header lines above the game list.
 const ABOVE: u16 = 3;
+/// The button that rewinds, next to those of the console.
+const BACK: u32 = 1 << 31;
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
@@ -84,6 +87,12 @@ struct Pause {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Back {
+    seconds: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Shot {
     path: PathBuf,
 }
@@ -117,6 +126,9 @@ struct Running<C> {
     /// The game's own file, which tells the states of different games apart.
     rom: Vec<u8>,
     undo: Option<Undo>,
+    rewind: Rewind,
+    /// Whether the last frame went back in time.
+    back: bool,
     name: String,
     save: PathBuf,
     saved: Vec<u8>,
@@ -207,6 +219,19 @@ impl<C: Console> Running<C> {
         Ok(())
     }
 
+    /// Goes back this many states and draws the picture there. Returns how many it were.
+    fn go_back(&mut self, states: usize) -> usize {
+        let Some(state) = self.console.state() else {
+            return 0;
+        };
+        let done = self.rewind.back(state, states);
+        if done > 0 {
+            // The states have no picture.
+            self.console.frame([0; 2], &mut Vec::new());
+        }
+        done
+    }
+
     /// Returns what was undone.
     fn undo(&mut self) -> Result<&'static str, String> {
         match self.undo.take() {
@@ -258,6 +283,8 @@ impl<C: Console> Emulator<C> {
             console,
             rom,
             undo: None,
+            rewind: Rewind::default(),
+            back: false,
             name,
             save,
             save_at: now + SAVE_EVERY,
@@ -411,7 +438,8 @@ impl<C: Console> Emulator<C> {
     fn frame(&mut self) {
         let keys = self.buttons();
         self.pads.look(self.focus);
-        let mut players = [keys, 0];
+        let back = keys & BACK != 0 || self.pads.buttons(0) & buttons::L2 != 0;
+        let mut players = [keys & !BACK, 0];
         for (i, player) in players.iter_mut().enumerate() {
             let held = pads::of_console(self.pads.buttons(i), C::INFO.buttons);
             *player = Self::possible(*player | held);
@@ -420,10 +448,20 @@ impl<C: Console> Emulator<C> {
         if let Some(rate) = self.speaker.rate() {
             r.console.set_rate(rate);
         }
-        self.seen |= players[0] | players[1];
         self.sound.clear();
-        r.console.frame(players, &mut self.sound);
-        r.total += 1;
+        r.back = back;
+        if back {
+            r.go_back(1);
+            let silent = self.speaker.rate().unwrap_or_default() / C::INFO.frames;
+            self.sound.resize(silent as usize, [0.0; 2]);
+        } else {
+            self.seen |= players[0] | players[1];
+            r.console.frame(players, &mut self.sound);
+            r.total += 1;
+            if let Some(state) = r.console.state() {
+                r.rewind.remember(state);
+            }
+        }
         self.speaker.push(&self.sound);
     }
 
@@ -434,6 +472,10 @@ impl<C: Console> Emulator<C> {
 
         if pad != 0 {
             self.held.key(key, pad);
+            return;
+        }
+        if name == "b" || key.key == "key_b" {
+            self.held.key(key, BACK);
             return;
         }
         if key.action != "press" {
@@ -569,6 +611,10 @@ impl<C: Console> Emulator<C> {
             "one_color": r.is_some_and(|r| one_color(&r.console.screen())),
             "paused": r.is_some_and(|r| r.paused),
             "frames": r.map_or(0, |r| r.total),
+            "rewind": r.map(|r| r.rewind.size()).map(|(states, bytes)| json!({
+                "seconds": (states as f64 * f64::from(rewind::EVERY) / C::INFO.frames).round(),
+                "megabytes": bytes >> 20,
+            })),
             "fps": r.map_or(0.0, |r| (r.pace.fps() * 10.0).round() / 10.0),
             "games": self.games.len(),
             "keyboard": {
@@ -642,6 +688,11 @@ impl<C: Console> Block for Emulator<C> {
             .method(
                 Method::new("undo", "Undo the last save or load of a state.")
                     .returns(json!({"undone": {"type": "string", "enum": ["save", "load"]}})),
+            )
+            .method(
+                Method::new("rewind", "Go back in time, at most to the start or about five minutes.")
+                    .args(json!({"seconds": {"type": "number", "minimum": 0}}))
+                    .returns(json!({"seconds": {"type": "number"}})),
             )
             .method(
                 Method::new("shot", "Save a screenshot as a PPM file.")
@@ -759,6 +810,13 @@ impl<C: Console> Block for Emulator<C> {
                 cx.redraw();
                 Ok(json!({}))
             }
+            "rewind" => {
+                let Back { seconds } = serde_json::from_value(args).map_err(Error::bad_request)?;
+                let second = C::INFO.frames / f64::from(rewind::EVERY);
+                let done = self.playing()?.go_back((seconds * second).round() as usize);
+                cx.redraw();
+                Ok(json!({"seconds": done as f64 / second}))
+            }
             "undo" => {
                 let undone = self.playing()?.undo().map_err(Error::bad_request)?;
                 cx.redraw();
@@ -866,9 +924,10 @@ impl<C: Console> Block for Emulator<C> {
         };
         let text = match &self.message {
             Some(m) => format!(" {m}"),
+            None if r.back => " going back in time   let go of b to play on".into(),
             None if r.paused => " paused   space: resume   k: save   l: load   esc: games".into(),
             None => format!(
-                " {}  k save  l load  space pause  v view  o output  m -/+ {volume}  esc games",
+                " {}  k save  l load  b rewind  space pause  v view  o output  m -/+ {volume}  esc games",
                 C::INFO.help
             ),
         };

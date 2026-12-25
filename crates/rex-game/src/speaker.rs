@@ -97,9 +97,21 @@ impl Speaker {
 
     /// Like [`push`](Self::push), for games that always make their sound at a fixed rate.
     pub fn push_at(&mut self, rate: f64, samples: &[[f32; 2]]) {
-        let to = self.rate().unwrap_or(rate);
-        let samples = self.resample(rate / to, samples);
+        let samples = self.fit(rate, samples);
         self.push(&samples);
+    }
+
+    /// Turns samples of a fixed rate into samples for [`push`](Self::push). Call this once
+    /// for all samples, in order. Use it to add something before they are played.
+    pub fn fit(&mut self, rate: f64, samples: &[[f32; 2]]) -> Vec<[f32; 2]> {
+        let to = self.rate().unwrap_or(rate);
+        self.resample(rate / to, samples)
+    }
+
+    /// The sample rate of the output device, without the small corrections of
+    /// [`rate`](Self::rate).
+    pub fn device_rate(&self) -> Option<f64> {
+        self.audio.as_ref().map(|a| a.rate)
     }
 
     /// Reads the samples in steps of `step`, on straight lines between them.

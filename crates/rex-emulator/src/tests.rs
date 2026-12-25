@@ -371,3 +371,41 @@ fn a_state_of_another_game_with_the_same_name_is_refused() {
     pane.wait_for("another version of this game");
     assert_eq!(score(&pane), 3);
 }
+
+#[test]
+fn a_held_key_or_trigger_rewinds() {
+    let test = Test::new();
+    let pane = test.open();
+    pane.call("play", json!({"name": "ant"})).unwrap();
+    plays(&pane, "Ant");
+    earn(&pane, 10);
+    sleep(Duration::from_millis(300));
+    // Once the block has seen a release, it holds keys until they are released.
+    pane.key("j");
+    pane.hold("b");
+    pane.wait_for("going back in time");
+    pane.wait(|p| score(p) < 5);
+    pane.release("b");
+    // The game goes on from there.
+    let before = frames(&pane);
+    pane.wait(|p| frames(p) > before + 20);
+    let now = score(&pane);
+    assert!(now < 5, "{now}");
+    earn(&pane, 20);
+    sleep(Duration::from_millis(300));
+    let pad = |buttons| {
+        let pad = Pad {
+            buttons,
+            ..Pad::default()
+        };
+        simulate(Some([pad, Pad::default()]));
+    };
+    pane.focus(true);
+    pad(rex_game::pads::L2);
+    pane.wait(|p| score(p) < now + 15);
+    pad(0);
+    // Back to the start, where it stops.
+    let back = pane.call("rewind", json!({"seconds": 1000})).unwrap();
+    assert!(back["seconds"].as_f64().unwrap() > 0.2, "{back}");
+    pane.wait(|p| score(p) == 0);
+}

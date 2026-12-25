@@ -1,13 +1,12 @@
 //! Which controller button is which button of the console.
 
-use rex_game::pads::{
-    DOWN, EAST, L, L2, LEFT, NORTH, R, R2, RIGHT, SELECT, SOUTH, START, UP, WEST,
-};
+use rex_game::pads::{DOWN, EAST, L, LEFT, NORTH, R, R2, RIGHT, SELECT, SOUTH, START, UP, WEST};
 
 use crate::Button;
 
 /// Maps controller buttons to the console's buttons by position. Consoles with only A
-/// and B get them on the bottom and left buttons, and again on the other two.
+/// and B get them on the bottom and left buttons, and again on the other two. The left
+/// trigger is not among them, because it rewinds the game.
 pub fn of_console(held: u16, buttons: &[Button]) -> u32 {
     let bit = |name: &str| buttons.iter().find(|b| b.name == name).map(|b| b.bit);
     let four = bit("y").is_some();
@@ -20,7 +19,7 @@ pub fn of_console(held: u16, buttons: &[Button]) -> u32 {
         (EAST, "a"),
         (WEST, if four { "y" } else { "b" }),
         (NORTH, if four { "x" } else { "b" }),
-        (L | L2, "l"),
+        (L, "l"),
         (R | R2, "r"),
         (SELECT, "select"),
         (START, "start"),
@@ -56,6 +55,7 @@ mod tests {
         assert_eq!(of_console(SOUTH, &snes), 2);
         assert_eq!(of_console(EAST | NORTH, &snes), 1 | 4);
         assert_eq!(of_console(WEST | L, &snes), 8 | 16);
-        assert_eq!(of_console(L2, &snes), 16);
+        assert_eq!(of_console(L, &snes), 16);
+        assert_eq!(of_console(rex_game::pads::L2, &snes), 0, "it rewinds");
     }
 }

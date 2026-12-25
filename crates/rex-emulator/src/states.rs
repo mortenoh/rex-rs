@@ -4,21 +4,26 @@
 //!
 //! Plays every game with random buttons. Several times it saves the state, loads it into
 //! another console that has only just been switched on, and plays on with both. If the picture, the sound
-//! or the state differs afterwards, something is missing from the state.
+//! or the state differs afterwards, something is missing from the state. Every second time it
+//! uses the shorter state for going back in time, which has no picture, and it finally goes
+//! back over all of the last frames.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use rex_state::{load, save};
+use rex_state::{load, note, recall, save};
 
+use crate::rewind::{EVERY, Rewind};
 use crate::{Console, library};
 
 /// When to save, in frames.
-const SAVES: [u32; 2] = [200, 661];
+const SAVES: [u32; 4] = [200, 330, 661, 800];
 /// How long both consoles play on.
 const ON: u32 = 60;
+/// How many frames to go back over in the end.
+const BACK: u32 = 240;
 /// How long the second console runs before it loads the state, so that it is somewhere else.
 const ELSEWHERE: u32 = 5;
 const RATE: f64 = 48_000.0;
@@ -47,7 +52,8 @@ impl Player {
     }
 }
 
-fn check<C: Console>(path: &Path) -> Result<(), String> {
+/// Returns the memory for going back, in bytes per second.
+fn check<C: Console>(path: &Path) -> Result<f64, String> {
     let rom = library::load(path, C::INFO.extensions)?;
     let new = || -> Result<C, String> {
         let mut console = C::load(&rom).map_err(|e| format!("- {e}"))?;
@@ -61,7 +67,8 @@ fn check<C: Console>(path: &Path) -> Result<(), String> {
         left: 0,
     };
     let mut frame = 0;
-    for at in SAVES {
+    for (round, at) in SAVES.into_iter().enumerate() {
+        let brief = round % 2 == 1;
         let mut sound = Vec::new();
         while frame < at {
             sound.clear();
@@ -74,14 +81,23 @@ fn check<C: Console>(path: &Path) -> Result<(), String> {
             second.frame([0; 2], &mut Vec::new());
         }
         let state = second.state().ok_or("cannot save states")?;
-        load(state, &rom, &saved).map_err(|e| format!("frame {at}: {e}"))?;
+        if brief {
+            let mut noted = Vec::new();
+            note(first.state().ok_or("cannot save states")?, &mut noted);
+            if !recall(state, &noted) {
+                return Err(format!("frame {at}: the short state does not fit"));
+            }
+        } else {
+            load(state, &rom, &saved).map_err(|e| format!("frame {at}: {e}"))?;
+        }
         for later in 0..ON {
             let pads = player.pads::<C>();
             let mut sounds = [Vec::new(), Vec::new()];
             first.frame(pads, &mut sounds[0]);
             second.frame(pads, &mut sounds[1]);
             frame += 1;
-            let what = if first.screen().rgb != second.screen().rgb {
+            // The first picture may have begun before the state was made.
+            let what = if (later > 0 || !brief) && first.screen().rgb != second.screen().rgb {
                 "picture"
             } else if sounds[0] != sounds[1] {
                 "sound"
@@ -97,7 +113,26 @@ fn check<C: Console>(path: &Path) -> Result<(), String> {
             return Err(format!("saved at frame {at}, another state in the end"));
         }
     }
-    Ok(())
+    let mut rewind = Rewind::default();
+    let mut noted = Vec::new();
+    for later in 0..BACK {
+        first.frame(player.pads::<C>(), &mut Vec::new());
+        let state = first.state().ok_or("cannot save states")?;
+        rewind.remember(state);
+        if later == EVERY - 1 {
+            note(state, &mut noted);
+        }
+    }
+    let bytes = rewind.size().1;
+    let state = first.state().ok_or("cannot save states")?;
+    let states = (BACK / EVERY - 1) as usize;
+    let done = rewind.back(state, states + 9);
+    let mut there = Vec::new();
+    note(state, &mut there);
+    if done != states || there != noted {
+        return Err("going back leads somewhere else".into());
+    }
+    Ok(bytes as f64 * C::INFO.frames / f64::from(BACK))
 }
 
 /// Checks the games whose names contain the words, or only every so many of them, and prints
@@ -116,7 +151,7 @@ pub fn run<C: Console>(args: &[String]) {
     let every = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1);
     let games: Vec<_> = games.into_iter().step_by(every.max(1)).collect();
     panic::set_hook(Box::new(|_| {}));
-    let [next, bad, unsupported] = [(); 3].map(|()| AtomicUsize::new(0));
+    let [next, bad, unsupported, most, all] = [(); 5].map(|()| AtomicUsize::new(0));
     let threads = thread::available_parallelism().map_or(4, |n| n.get() * 2 / 3);
     thread::scope(|s| {
         for _ in 0..threads.max(1) {
@@ -124,7 +159,11 @@ pub fn run<C: Console>(args: &[String]) {
                 while let Some(game) = games.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let done = panic::catch_unwind(AssertUnwindSafe(|| check::<C>(&game.path)));
                     let problem = match done {
-                        Ok(Ok(())) => continue,
+                        Ok(Ok(bytes)) => {
+                            most.fetch_max(bytes as usize, Ordering::Relaxed);
+                            all.fetch_add(bytes as usize, Ordering::Relaxed);
+                            continue;
+                        }
                         Ok(Err(e)) => e,
                         Err(_) => "crashed".into(),
                     };
@@ -139,10 +178,15 @@ pub fn run<C: Console>(args: &[String]) {
             });
         }
     });
-    let [bad, unsupported] = [bad, unsupported].map(AtomicUsize::into_inner);
+    let [bad, unsupported, most, all] = [bad, unsupported, most, all].map(AtomicUsize::into_inner);
     println!(
         "{} games: {} continue in the same way, {bad} do not, {unsupported} do not run",
         games.len(),
         games.len() - bad - unsupported,
+    );
+    println!(
+        "Going back takes {} KB per second on average, and {} KB at most",
+        all / (games.len() - bad - unsupported).max(1) / 1024,
+        most / 1024
     );
 }

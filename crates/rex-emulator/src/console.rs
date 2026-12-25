@@ -27,7 +27,7 @@ pub struct Button {
     pub name: &'static str,
     pub bit: u32,
     /// Key names as used by Rex, such as `arrow_up` and `key_x`. Escape, Space, R, V, M,
-    /// O, K, L, U, - and + are reserved for the emulator block.
+    /// O, B, K, L, U, - and + are reserved for the emulator block.
     pub keys: &'static [&'static str],
 }
 
